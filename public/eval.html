@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#184e42">
+  <title>评测控制台 · Viki</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='13' fill='%2317473f'/%3E%3Cpath d='M10 24v3m7-12v17m7-21v26m7-19v13m7-9v4' fill='none' stroke='%23d5f8a6' stroke-width='3.6' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/eval.css">
+  <script type="module" src="/eval.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand" aria-label="Viki 个人语音助手">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="wordmark">Viki</span><span class="brand-caption">个人语音助手</span>
+      </div>
+      <nav><a class="nav-item back-link" href="/assistant"><span aria-hidden="true">←</span> 返回语音工作台</a></nav>
+    </div>
+  </header>
+  <main class="workspace">
+    <div class="page-title"><div><h1>评测控制台</h1><p>运行测试用例，查看 Viki 的评分和执行证据。</p></div></div>
+    <noscript>请启用 JavaScript 以加载评测记录。</noscript>
+    <div class="eval-layout">
+      <section class="panel overview" aria-labelledby="report-title">
+        <div class="scoreboard">
+          <div class="report-top">
+            <h2 id="report-title">评测报告</h2>
+            <div class="history-label"><label for="run-history">运行记录</label>
+              <select id="run-history" disabled><option>正在加载…</option></select>
+            </div>
+          </div>
+          <p id="run-caption" class="run-caption" role="status">正在读取最近一次评测…</p>
+          <div class="scoreboard-metrics">
+            <div class="primary-metric"><span class="metric-name">综合得分</span><div><strong id="run-score">—</strong><span class="score-max"> / 100</span></div></div>
+            <div class="metric"><span class="metric-name">用例完成</span><strong id="run-progress">—</strong></div>
+            <div class="metric"><span class="metric-name">通过用例</span><strong id="run-passed">—</strong></div>
+            <div class="metric"><span class="metric-name">关键失败用例</span><strong id="run-critical">—</strong></div>
+          </div>
+        </div>
+        <div id="history-error" class="eval-error" role="alert" hidden></div>
+        <div id="report-error" class="eval-error" role="alert" hidden></div>
+        <div class="breakdown"><div class="subhead"><h3>分类得分</h3><span class="meta" id="category-coverage"></span></div><div id="categories"></div></div>
+      </section>
+      <section class="panel configuration" aria-labelledby="config-title">
+        <div class="panel-title"><span class="section-icon"><span data-icon="sliders"></span></span><h2 id="config-title">发起评测</h2></div>
+        <form id="run-form">
+          <fieldset><legend>运行模式</legend>
+            <div class="mode-options">
+              <label><input type="radio" name="mode" value="baseline" checked><span>规则基线</span></label>
+              <label><input id="live-mode" type="radio" name="mode" value="live" disabled><span>在线模型</span></label>
+            </div>
+            <p class="meta" id="mode-hint">使用本地规则运行，无需调用模型。</p>
+          </fieldset>
+          <fieldset><legend>选择用例</legend>
+            <div class="selection-tools"><span class="meta" id="selected-count" aria-live="polite">正在加载…</span><div><button id="select-all" type="button" class="text-action">全选</button><button id="select-none" type="button" class="text-action">清空</button></div></div>
+            <div id="case-picker"></div>
+          </fieldset>
+          <div id="catalog-error" class="eval-error" role="alert" hidden></div>
+          <div id="start-error" class="eval-error" role="alert" hidden></div>
+          <button id="start-run" type="submit" class="primary start-run" disabled><span data-icon="activity"></span><span id="start-label">开始评测</span></button>
+        </form>
+      </section>
+      <section class="panel results-panel" aria-labelledby="results-title">
+        <div class="panel-title"><span class="section-icon"><span data-icon="layers"></span></span><h2 id="results-title">用例明细</h2><span class="section-count trailing" id="result-count">0 项</span></div>
+        <p class="score-rule">各项按权重计分，综合得分取所选用例的平均分。用例达到 80 分且关键项全部通过即为通过，关键项失败时最高 59 分。</p>
+        <div id="case-results"><p class="placeholder">正在加载用例结果…</p></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

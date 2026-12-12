@@ -1,0 +1,946 @@
+import { bindFnHotkey } from './fn-hotkey.js'
+import { bindDraftView } from './draft-view.js'
+import { createVoice } from './voice.js'
+import { approvalAvailability, createReplyCursor, createSpeechPlayer, createVoiceSubmitter, isDraftSpeech, playDraftSpeech } from './ui-state.js'
+import {
+  element, icon, button, canConfirmDraft, emptyView, messageRow, taskRow, approvalCard, questionCard,
+  historyRow, mailEntry, memoryEntry, traceRow, calendarView
+} from './ui-view.js'
+
+const $ = id => document.getElementById(id)
+const input = $('message-input')
+const dialog = $('tool-dialog')
+const empty = {sequence:-1,tasks:[],messages:[],approvals:[],questions:[],sent:[],history:[],memories:[],trace:[],calendarEvents:[]}
+let state = empty
+let online = false
+let connected = false
+let connecting = false
+let voiceGuard = false
+let typedSending = false
+let typedRetry = null
+let retryInComposer = false
+let recoveredTyped = false
+let voiceOwnsComposer = false
+let typedBinding
+let voiceDraft = {}
+let voiceSending = false
+let captureStatus = '正在听写…'
+let enabledSpeech = true
+let guardQueue = Promise.resolve()
+let guardVersion = 0
+let desiredGuard = null
+let guardReady = false
+let voiceMode = 'auto'
+let panel = null
+let editingMemory = null
+let confirmingForget = null
+const questionDrafts = new Map()
+let heardCard = null
+let selectedDocument=null
+let spokenDocument=null
+let speechUnlocked = false
+let inputEpoch = 0
+let voiceRole = stored('voiceRole') || 'coral'
+let expiryTimer
+let leaving = false
+let voice
+let fnMode='browser',fnHeld=false,hotkeySession=null,captureLease=null
+const finalizingHolds=new Set()
+const activeActions = new Set()
+const sendRequestIds = new Map()
+const hiddenQuestions = new Set()
+const rendered = new Map()
+const replies = createReplyCursor()
+
+function stored(key) {
+  try { return sessionStorage.getItem('viki.ui.'+key) } catch { return null }
+}
+function remember(key, value) {
+  try { sessionStorage.setItem('viki.ui.'+key,value) } catch {}
+}
+// Duplicated tabs inherit sessionStorage. Each live page needs its own guard identity.
+const clientId = crypto.randomUUID()
+let guardSequence = Date.now()*1000
+input.value = stored('composerText') || ''
+if (input.value.trim()) {
+  try { typedBinding=JSON.parse(stored('composerBinding') || '{}') } catch { typedBinding={} }
+}
+try {
+  const saved=JSON.parse(stored('composerOutgoing') || 'null')
+  if (saved?.payload?.id && saved.payload.mode==='typed' && typeof saved.raw==='string') {
+    typedRetry={...saved,epoch:-1}
+    recoveredTyped=true
+    if (!input.value || (saved.visible && input.value===saved.raw)) {
+      input.value=saved.raw
+      typedBinding=saved.binding
+      retryInComposer=true
+    }
+  }
+} catch {}
+voiceMode = stored('mode') === 'manual' ? 'manual' : 'auto'
+enabledSpeech = stored('speech') !== 'off'
+
+for (const target of document.querySelectorAll('[data-icon]')) target.replaceChildren(icon(target.dataset.icon))
+function notice(message) {
+  if (!message) return
+  $('notice-text').textContent = String(message)
+  $('notice').hidden = false
+  if (dialog.open) {
+    let local = $('dialog-notice')
+    if (!local) {
+      local = element('p','notice')
+      local.id = 'dialog-notice'
+      local.setAttribute('role','alert')
+      $('dialog-content').prepend(local)
+    }
+    local.textContent = String(message)
+  }
+}
+$('dismiss-notice').onclick=()=>{ $('notice').hidden=true }
+async function request(path, body, signal) {
+  const options = body === undefined ? {} : {
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,clientId})
+  }
+  let response
+  const timeout=AbortSignal.timeout(100000)
+  try { response = await fetch(path,{...options,signal:signal ? AbortSignal.any([signal,timeout]) : timeout}) }
+  catch { throw Error('暂时无法连接本地服务，请检查工作台是否正在运行。') }
+  const data = await response.json().catch(()=>({}))
+  if (!response.ok) throw Object.assign(Error(data.error || '操作尚未完成，请重试。'),{status:response.status})
+  return data
+}
+function localDraft() {
+  return voiceGuard || Boolean(input.value.trim()) || typedSending || Boolean(typedRetry) ||
+    [...questionDrafts.values()].some(draft=>draft.sending || Boolean(draft.text.trim()))
+}
+function renderGuard() {
+  const busy=typedSending || voiceSending || voiceDraft.submitting
+  const retryVoiceHere=voiceDraft.retrying && voiceOwnsComposer && !voiceDraft.hasComposerDraft
+  const separateRetry=Boolean((typedRetry && !retryInComposer) || (voiceDraft.retrying && !retryVoiceHere))
+  const retry=$('retry-previous')
+  retry.hidden=!separateRetry
+  retry.disabled=!online || Boolean(busy)
+  input.readOnly=Boolean(retryVoiceHere)
+  const send=$('send-text')
+  send.disabled=Boolean(!online || busy || separateRetry || voiceDraft.waitingFinal || voiceDraft.failed || !input.value.trim())
+  const label=retryVoiceHere || retryInComposer ? '重试提交' : voiceOwnsComposer ? '提交发言' : '提交文字发言'
+  send.title=label
+  send.setAttribute('aria-label',label)
+  const discard=$('discard-input')
+  discard.hidden=!input.value && !voiceDraft.hasComposerDraft
+  discard.disabled=Boolean(retryVoiceHere)
+  discard.textContent=voiceDraft.failed ? '移除未识别的内容' : '清空'
+  for(const direct of document.querySelectorAll('[data-direct-send]')) {
+    direct.disabled=!online || !guardReady || localDraft() || state.guarded || activeActions.has('confirmDraft:'+direct.dataset.directSend)
+  }
+  for (const form of document.querySelectorAll('form[data-answer-for]')) {
+    const draft=questionDrafts.get(form.dataset.answerFor)
+    if (!draft) continue
+    form.elements.answer.readOnly=draft.sending
+    form.elements.sendAnswer.disabled=!online || draft.sending || !draft.text.trim()
+    const error=form.querySelector('.custom-answer-error')
+    if (error.textContent!==draft.error) error.textContent=draft.error
+  }
+  for (const btn of document.querySelectorAll('[data-approve]')) {
+    const id = btn.dataset.approve
+    const reason = approvalAvailability(state,id,localDraft(),online && guardReady)
+    btn.disabled = Boolean(reason) || activeActions.has('approve:'+id)
+    const hint = [...document.querySelectorAll('[data-reason]')].find(node=>node.dataset.reason===id)
+    if (hint) { hint.textContent=reason; hint.hidden=!reason }
+  }
+}
+function control(job) {
+  const result = guardQueue.then(job)
+  guardQueue = result.catch(()=>{})
+  return result
+}
+function syncGuard(force = false) {
+  if (leaving) return guardQueue
+  const active = localDraft()
+  if (active === desiredGuard && !force) { renderGuard(); return guardQueue }
+  desiredGuard = active
+  guardReady = false
+  const version = ++guardVersion
+  const sequence = ++guardSequence
+  renderGuard()
+  return control(async()=>{
+    try {
+      const result = await request('/api/guard',{active,sequence})
+      if (version === guardVersion) guardReady=true
+      if (result.state) applyState(result.state)
+    } catch (err) {
+      if (version === guardVersion) {
+        guardReady=false
+        if (online) setTimeout(()=>{if(version===guardVersion && !guardReady) void syncGuard(true)},1500)
+      }
+    } finally { renderGuard() }
+  })
+}
+const player=createSpeechPlayer({
+  play:async (message,job)=>{
+    const details={turnId:message.turnId || message.id,voice:voiceRole}
+    if (isDraftSpeech(message)) {
+      // A document read never carries a previously heard send confirmation.
+      if (heardCard?.approvalId || heardCard?.cardChoices) setHeardCard(null)
+      return playDraftSpeech(message,job,{
+        load:async ({taskId,revision},signal)=>(await request('/api/drafts/'+encodeURIComponent(taskId)+'/versions/'+revision,undefined,signal)).document,
+        speak:(text,onPlaybackStart)=>voice.speak(text,{...details,onPlaybackStart}),
+        trace:event=>{
+          if (event.type==='document.read.started') spokenDocument=message.document
+          void request('/api/trace',event).catch(()=>{})
+        },
+        enable:()=>voice.enablePlayback(),
+        latestRevision:taskId=>state.messages.reduce((latest,m)=>m.kind==='draft.ready' && m.document?.taskId===taskId ? Math.max(latest,m.document.revision) : latest,0)
+      })
+    }
+    const facts=message.speechState || {}
+    const binding=facts.cardChoices ? {cardChoices:facts.cardChoices} : facts.approvalId ? {approvalId:facts.approvalId} :
+      (facts.questionId || message.questionId) ? {questionId:facts.questionId || message.questionId} : null
+    const complete=await voice.speak(message.text,{...details,
+      onPlaybackStart:()=>{if(binding)setHeardCard(null)}})
+    if(complete && !job.signal.aborted && (connected || speechUnlocked) && binding && currentCard(binding))setHeardCard(binding)
+  },
+  stop:segmentId=>voice.stopSpeaking(segmentId),
+  onPlaying:playing=>{
+    $('stop-speaking').hidden=!playing
+    const panelStop=$('stop-document-speaking')
+    if (panelStop) panelStop.hidden=!playing
+  },
+  onError:error=>notice(error.message)
+})
+function currentCard(binding) {
+  if(binding.approvalId)return state.approvals.some(a=>a.id===binding.approvalId && Date.parse(a.expiresAt)>Date.now())
+  if(binding.questionId)return state.questions.some(q=>q.id===binding.questionId)
+  return binding.cardChoices?.length && binding.cardChoices.every(currentCard)
+}
+function sameDocument(left,right) {
+  return Boolean(left?.taskId && left.taskId===right?.taskId && left.revision===right.revision)
+}
+function chooseDocument(ref) {
+  if (ref && spokenDocument && !sameDocument(spokenDocument,ref) && !$('stop-speaking').hidden) stopSpeech()
+  selectedDocument=ref
+  spokenDocument=null
+}
+function updateSelection(previous) {
+  const last=previous.messages.at(-1)
+  const start=last ? state.messages.findIndex(m=>m.id===last.id)+1 : state.messages.length
+  for (const message of state.messages.slice(start)) {
+    if (message.role!=='assistant' || !message.taskId) continue
+    const origin=state.messages.find(m=>m.id===message.turnId && m.role==='user')
+    if (!origin || origin.clientId!==clientId) continue
+    if (message.speechState?.approvalId || origin.intent==='focus') {
+      const ref={taskId:message.taskId,revision:message.revision,approvalId:message.speechState?.approvalId}
+      if (draftView.isOpen && !sameDocument(selectedDocument,ref)) draftView.close()
+      chooseDocument(ref)
+    } else if (!draftView.isOpen && message.kind==='draft.ready') chooseDocument(null)
+    else if (!draftView.isOpen && message.kind==='draft.read') chooseDocument(message.document)
+  }
+  for (const old of previous.approvals) {
+    if (!state.approvals.some(a=>a.id===old.id) && !selectedDocument && state.tasks.some(t=>t.id===old.taskId && canConfirmDraft(t,old.revision))) {
+      selectedDocument={taskId:old.taskId,revision:old.revision,approvalId:old.id}
+    }
+  }
+}
+function sendTarget(fromVoice) {
+  const target={sendPermissionVersion:state.sendPermission?.version ?? 0,sendContextId:state.sendContextId}
+  if (state.approvals.length) {
+    const id=fromVoice ? heardCard?.approvalId : selectedDocument?.approvalId || (state.approvals.length===1 ? state.approvals[0].id : null)
+    const approval=state.approvals.find(item=>item.id===id)
+    if (approval && (!selectedDocument || (approval.taskId===selectedDocument.taskId && approval.revision===selectedDocument.revision)) &&
+        currentCard({approvalId:id}) && [...$('pending-list').querySelectorAll('[data-approve]')].some(node=>node.dataset.approve===id)) target.approvalId=id
+    return target
+  }
+  if (state.questions.length || selectedDocument?.approvalId ||
+      (fromVoice && selectedDocument && spokenDocument && !sameDocument(selectedDocument,spokenDocument))) return target
+  const selected=selectedDocument || (fromVoice && spokenDocument)
+  const ready=state.tasks.filter(task=>canConfirmDraft(task))
+  const candidate=selectedDocument ? ready.find(t=>t.id===selectedDocument.taskId) : ready.length===1 ? ready[0] : null
+  if (candidate && (!selected || (candidate.id===selected.taskId && candidate.revision===selected.revision)) &&
+      [...$('task-list').children].some(node=>node.dataset.task===candidate.id)) {
+    target.draftId=candidate.id
+    target.draftRevision=candidate.revision
+    if (selectedDocument) target.draftSelected=true
+  }
+  return target
+}
+function setHeardCard(binding) {
+  heardCard=binding
+  voice?.boundary(binding)
+}
+function stopSpeech() { player.stop() }
+function readDraftAloud(doc) {
+  const {taskId,revision,messageId}=doc
+  player.playNow(state,{id:messageId,kind:'draft.read',document:{type:'draftVersion',taskId,revision},
+    speech:{type:'documentBody',explicit:true}},doc)
+}
+async function unlockSpeech() {
+  if(speechUnlocked)return
+  try { speechUnlocked=await voice.enablePlayback()!==false } catch(error) { notice(error.message) }
+}
+function setOnline(value) {
+  online=value
+  $('service-status').classList.toggle('online',value)
+  $('service-status').lastElementChild.textContent=value ? '工作台在线' : '正在重连服务'
+  renderFn()
+  renderGuard()
+}
+function changed(key,value) {
+  const token=JSON.stringify(value)
+  if (rendered.get(key)===token) return false
+  rendered.set(key,token)
+  return true
+}
+function keepDetails(root, nodes) {
+  const opened = new Set([...root.querySelectorAll('details[open][data-item]')].map(node=>node.dataset.item))
+  root.replaceChildren(...nodes)
+  for (const node of root.querySelectorAll('details[data-item]')) if (opened.has(node.dataset.item)) node.open=true
+}
+function renderChat(previous) {
+  if (!changed('messages',state.messages)) return
+  const feed=$('chat-feed')
+  const atEnd = feed.scrollHeight-feed.clientHeight-feed.scrollTop < 40
+  const appendOnly = previous.length<=state.messages.length && previous.every((m,i)=>JSON.stringify(m)===JSON.stringify(state.messages[i]))
+  if (!appendOnly) feed.replaceChildren()
+  const additions=appendOnly ? state.messages.slice(previous.length) : state.messages
+  for (const message of additions) feed.append(messageRow(message))
+  $('chat-empty').hidden=state.messages.length>0
+  if (atEnd || additions.at(-1)?.role==='user') feed.scrollTop=feed.scrollHeight
+}
+function renderQuestion(question) {
+  const id=question.id
+  let draft=questionDrafts.get(id)
+  if (!draft) {
+    draft={text:'',retry:null,sending:false,error:''}
+    questionDrafts.set(id,draft)
+  }
+  const signature=JSON.stringify([question,hiddenQuestions.has(id)])
+  if (draft.signature===signature) return draft.node
+  draft.signature=signature
+  draft.node=questionCard(question,hiddenQuestions.has(id),hide=>{
+    if (hide) hiddenQuestions.add(id)
+    else hiddenQuestions.delete(id)
+    renderPending()
+  },act,{
+    text:draft.text,
+    change(text) {
+      inputEpoch++
+      draft.text=text
+      if (draft.retry?.text!==text.trim()) draft.retry=null
+      draft.error=''
+      void syncGuard()
+    },
+    async submit() {
+      const text=draft.text.trim()
+      if (!online || !text || draft.sending) return
+      void unlockSpeech()
+      draft.retry??={id:crypto.randomUUID(),text,mode:'typed',questionId:id,answerMode:'custom'}
+      draft.sending=true
+      draft.error=''
+      void syncGuard()
+      try {
+        const result=await request('/api/message',draft.retry)
+        applyState(result.state)
+        if (state.questions.some(q=>q.id===id)) {
+          const reply=result.state.messages.findLast(m=>m.role==='assistant' && m.turnId===draft.retry.id)
+          draft.error=reply?.text || '这个问题还需要补充，请修改答案后提交。'
+        } else {
+          draft.text=''
+          draft.retry=null
+        }
+      } catch (error) { draft.error=error.message }
+      finally {
+        draft.sending=false
+        if (!state.questions.some(q=>q.id===id)) questionDrafts.delete(id)
+        void syncGuard()
+      }
+    }
+  })
+  return draft.node
+}
+function renderPending() {
+  const root=$('pending-list')
+  if (changed('pending',[state.approvals,state.questions,[...hiddenQuestions]])) {
+    const hadDraft=localDraft()
+    const ids=new Set(state.questions.map(q=>q.id))
+    for (const [id,draft] of questionDrafts) {
+      if (!ids.has(id) && !draft.sending) questionDrafts.delete(id)
+    }
+    const rows=[...state.approvals.map(a=>approvalCard(a,act)),...state.questions.map(renderQuestion)]
+    // Leave active editors mounted when another question or preview changes.
+    for (const child of [...root.children]) if (!rows.includes(child)) child.remove()
+    rows.forEach((row,index)=>{
+      if (row!==root.children[index]) root.insertBefore(row,root.children[index] || null)
+    })
+    if (hadDraft!==localDraft()) void syncGuard()
+  }
+  const jump=$('pending-jump')
+  jump.hidden=!state.approvals.length && !state.questions.length
+  jump.textContent=state.approvals.length ? '查看发送预览' : '回答澄清问题'
+  renderGuard()
+}
+$('pending-jump').onclick=()=>{
+  const card=$('pending-list').firstElementChild
+  card?.scrollIntoView({block:'center'})
+  const firstControl=card?.querySelector('summary,button') || card
+  firstControl?.focus({preventScroll:true})
+}
+function applyState(fresh) {
+  if (!fresh || !Array.isArray(fresh.messages) || (fresh.sequence ?? 0)<state.sequence) return
+  const previous=state
+  state={...empty,...fresh}
+  if (recoveredTyped && state.messages.some(m=>m.id===typedRetry?.payload.id && m.delivery==='done')) {
+    if (retryInComposer) clearComposer()
+    resetTypedRetry()
+    void syncGuard()
+  }
+  if (Number.isInteger(state.runtime?.evaluationPort)) $('evaluation-link').href='http://127.0.0.1:'+state.runtime.evaluationPort+'/eval'
+  const queue=replies.read(state,(connected || speechUnlocked) && online,enabledSpeech)
+  updateSelection(previous)
+  renderChat(previous.messages)
+  if (changed('tasks',[state.tasks,state.focusTaskId,state.sendPermission])) {
+    keepDetails($('task-list'),[...state.tasks].reverse().map(t=>taskRow(t,state.focusTaskId,act,state.sendPermission)))
+    $('tasks-count').textContent=state.tasks.length+' 项'
+  }
+  $('task-empty').hidden=Boolean(state.tasks.length || state.questions.length || state.approvals.length)
+  if(heardCard && !currentCard(heardCard))setHeardCard(null)
+  renderPending()
+  if (changed('expiry',state.approvals.map(a=>[a.id,a.expiresAt]))) {
+    clearTimeout(expiryTimer)
+    const expires=Math.min(...state.approvals.map(a=>Date.parse(a.expiresAt)).filter(Number.isFinite))
+    if (Number.isFinite(expires)) expiryTimer=setTimeout(()=>{
+      renderGuard()
+      player.update(state,[])
+      void refresh().catch(()=>{})
+    },Math.max(0,expires-Date.now()+5))
+  }
+  if (changed('history',state.history)) {
+    $('history-panel').hidden=!state.history.length
+    $('history-list').replaceChildren(...[...state.history].reverse().map(item=>historyRow(item,()=>openPanel('history',item.id))))
+  }
+  $('mail-count').textContent=String(state.sent.length)
+  $('mail-count').hidden=!state.sent.length
+  draftView.update(state)
+  if (panel) renderPanel()
+  player.update(state,queue)
+}
+async function refresh() { applyState(await request('/api/state?clientId='+encodeURIComponent(clientId))) }
+async function act(type, fields={}) {
+  const id=fields.approvalId || fields.questionId || fields.memoryId || fields.taskId || ''
+  const key=type+':'+id
+  if (activeActions.has(key)) return false
+  const focused=type==='focus' && state.tasks.find(t=>t.id===fields.taskId)
+  const focusRef=focused && {taskId:focused.id,revision:focused.revision}
+  if (focusRef) chooseDocument(focusRef)
+  if (type==='approve') {
+    const blocked=approvalAvailability(state,id,localDraft(),online && guardReady)
+    if (blocked) { notice(blocked); return false }
+  }
+  const direct=type==='confirmDraft'
+  if (direct && (!online || !guardReady || localDraft() || state.guarded)) {
+    await sendIssue('还有发言待处理，请处理后再发送。')
+    return false
+  }
+  let sendKey
+  if (direct) {
+    sendKey=JSON.stringify([fields.taskId,fields.draftRevision,fields.sendPermissionVersion,state.sendContextId])
+    if (!sendRequestIds.has(sendKey)) sendRequestIds.set(sendKey,crypto.randomUUID())
+    fields={...fields,sendContextId:state.sendContextId,requestId:sendRequestIds.get(sendKey)}
+  }
+  activeActions.add(key)
+  renderGuard()
+  try {
+    const result=await request('/api/action',{type,...fields})
+    applyState(result.state)
+    if (sendKey) sendRequestIds.delete(sendKey)
+    return true
+  } catch (error) {
+    if (focusRef && selectedDocument===focusRef) chooseDocument({})
+    if (sendKey && error.status>=400 && error.status<500) sendRequestIds.delete(sendKey)
+    await refresh().catch(()=>{})
+    if (['confirmDraft','requestSend','revokeSendPermission'].includes(type)) await sendIssue(error.message)
+    else notice(error.message)
+    return false
+  } finally { activeActions.delete(key); renderGuard() }
+}
+function updateConnection(value,details={}) {
+  const was=connected
+  connected=value
+  $('voice-stage').classList.toggle('connected',value)
+  $('voice-connect').setAttribute('aria-pressed',String(value))
+  $('connect-label').textContent=value ? '挂断语音' : '连接语音'
+  $('voice-connect').firstElementChild.replaceChildren(icon(value ? 'phone' : 'mic'))
+  if(!value && details.releasedHold){
+    if(details.connectionId)finalizingHolds.add(details.connectionId)
+    renderFn()
+    return
+  }
+  if(was && !value){fnHeld=false;releaseCapture();renderFn()}
+  if (was===value) return
+  replies.reset()
+  replies.read(state,false)
+  if (!value) {
+    setHeardCard(null)
+    stopSpeech()
+    if (leaving) return
+    guardReady=false
+    const sendContextId=state.sendContextId
+    void control(async()=>{
+      const data=await request('/api/disconnect',{sendContextId})
+      applyState(data.state)
+    }).catch(err=>notice(err.message))
+    void syncGuard(true)
+  }
+}
+function showDraft(draft) {
+  const previous=voiceDraft
+  voiceDraft=draft
+  const showRetry=draft.retrying && !draft.hasComposerDraft && (voiceOwnsComposer || !input.value)
+  if (draft.hasComposerDraft || showRetry) {
+    const start=input.selectionStart, end=input.selectionEnd, old=input.value
+    const next=showRetry ? draft.retryText : draft.composerText
+    if (next!==old) {
+      input.value=next
+      if (document.activeElement===input && end<old.length && next.startsWith(old)) input.setSelectionRange(start,end)
+    }
+    voiceOwnsComposer=true
+  } else if (voiceOwnsComposer) {
+    if (draft.submitting || draft.cleared) clearComposer()
+    voiceOwnsComposer=false
+  }
+  if (draft.hasPending) {
+    $('voice-status').textContent=draft.failed ? '有一段未能识别' : draft.submitting ? '正在提交'
+      : draft.retrying ? '发言已保留，可重试提交' : draft.waitingFinal ? captureStatus
+      : draft.edited || draft.recovered || voiceMode==='manual' ? '待提交' : '准备自动提交'
+  } else if (previous.hasPending || draft.cleared) {
+    $('voice-status').textContent=connected ? '语音已连接' : '麦克风未连接'
+  }
+  void syncGuard()
+}
+function discardInput() {
+  if (input.readOnly) return
+  if (voiceOwnsComposer) {
+    if (voiceDraft.failed) voice.discardFailed()
+    else voice.discard()
+  } else {
+    input.value=''
+    typedChanged()
+  }
+}
+async function sendIssue(message) {
+  notice(message)
+  if (enabledSpeech && !voiceGuard && (connected || speechUnlocked)) {
+    stopSpeech()
+    await voice.speak(message,{voice:voiceRole})
+  }
+}
+async function finishSend(turnId,ack,empty,fromVoice,connectionId) {
+  if (!ack?.approvalId && !ack?.prepareSendTaskId) return
+  await syncGuard()
+  if (selectedDocument && ack.approvalId) {
+    const turn=state.messages.find(m=>m.id===turnId)
+    const frozen=turn?.draftId ? {taskId:turn.draftId,revision:turn.draftRevision} : state.approvals.find(a=>a.id===ack.approvalId)
+    if (!sameDocument(selectedDocument,frozen)) {
+      await sendIssue('选择的草稿已更改，请重新确认要发送的版本。')
+      return
+    }
+  }
+  if (!empty || (fromVoice && !connected && !finalizingHolds.has(connectionId)) || !online || localDraft() || !guardReady || inputEpoch!==ack.epoch) {
+    await sendIssue('还有输入待处理，本次确认已暂停。请处理发言后重新确认发送。')
+    return
+  }
+  const action=ack.approvalId ? {type:'confirmSpoken',approvalId:ack.approvalId}
+    : {type:'confirmPreparedSend',taskId:ack.prepareSendTaskId}
+  try {
+    const result=await request('/api/action',{...action,turnId})
+    applyState(result.state)
+  } catch(error) { await sendIssue(error.message) }
+}
+function sendAcknowledgement(snapshot,id) {
+  const turn=snapshot.messages.find(message=>message.id===id)
+  return {approvalId:turn?.speechApprovalId,prepareSendTaskId:turn?.prepareSendTaskId}
+}
+voice=createVoice({
+  getSendTarget:()=>sendTarget(true),
+  getComposerText:()=>!voiceOwnsComposer ? input.value : '',
+  onConnection:updateConnection,
+  onHoldClosing:id=>{if(id)finalizingHolds.add(id)},
+  onHoldSettled:id=>{finalizingHolds.delete(id);renderFn()},
+  onDraft:showDraft,
+  onError:notice,
+  onStatus:status=>{
+    if (status==='正在听' || status==='等你说完') {
+      captureStatus=status==='正在听' ? '正在听写…' : '正在整理听写…'
+      $('voice-status').textContent=captureStatus
+    } else if (!voiceDraft.hasPending) $('voice-status').textContent=status
+  },
+  onGuard:active=>{
+    voiceGuard=active
+    if (active) stopSpeech()
+    void syncGuard()
+  },
+  onControl:command=>{
+    if(command.type==='submit') {
+      if(!$('retry-previous').hidden && !$('retry-previous').disabled) $('retry-previous').click()
+      else if(!$('send-text').disabled) $('composer').requestSubmit()
+    }
+    if(command.type==='discard') discardInput()
+    if(command.type==='auto' || command.type==='manual')setMode(command.type)
+    if(command.type==='speechOn' || command.type==='speechOff')setSpeech(command.type==='speechOn')
+    if(command.type==='voice')setRole(command.voice)
+    if(command.type==='hangup')voice.disconnect()
+  },
+  onSubmit:createVoiceSubmitter(()=>inputEpoch,async payload=>{
+    const result=await request('/api/message',payload)
+    applyState(result.state)
+    return sendAcknowledgement(result.state,payload.id)
+  }),
+  onDelivered:(payload,ack,empty)=>finishSend(payload.id,ack,empty,true,payload.connectionId),
+  onTrace:event=>{
+    if (event.type==='voice.onset') { inputEpoch++;player.stop(event.segmentId) }
+    void request('/api/trace',event).catch(()=>{})
+  }
+})
+function setMode(mode) {
+  voiceMode=mode
+  remember('mode',mode)
+  voice.setMode(mode)
+  for (const btn of document.querySelectorAll('[data-mode]')) btn.setAttribute('aria-pressed',String(btn.dataset.mode===mode))
+}
+setMode(voiceMode)
+for (const btn of document.querySelectorAll('[data-mode]')) btn.onclick=()=>setMode(btn.dataset.mode)
+function releaseCapture(lease=captureLease){
+  if(!lease)return
+  if(lease===captureLease)captureLease=null
+  void request('/api/hotkey/release',lease).catch(()=>{})
+}
+function endFnCapture(){
+  if(!fnHeld)return
+  fnHeld=false
+  connecting=false
+  void voice.releaseCapture().catch(error=>notice(error.message))
+  releaseCapture()
+  $('connect-label').textContent='连接语音'
+  renderFn()
+}
+async function startCapture(pushToTalk=false){
+  if(connecting || !online || !hotkeySession || leaving)return
+  if (state.runtime?.configured===false) {
+    notice('尚未配置语音服务。启动服务前设置 OPENAI_API_KEY 即可连接麦克风。你也可以先输入文字。')
+    return
+  }
+  connecting=true
+  const lease={session:hotkeySession,capture:crypto.randomUUID(),fn:pushToTalk}
+  captureLease=lease
+  renderFn()
+  if(!connected)$('connect-label').textContent='正在连接…'
+  try {
+    await request('/api/hotkey/claim',lease)
+    if(captureLease!==lease || hotkeySession!==lease.session || !online || leaving || (pushToTalk && !fnHeld)){
+      releaseCapture(lease);return
+    }
+    await voice.connect({pushToTalk:pushToTalk||fnHeld})
+  } catch (err) {
+    if(captureLease!==lease)return
+    releaseCapture(lease)
+    fnHeld=false
+    const message={NotAllowedError:'浏览器尚未获得麦克风权限，请在地址栏允许访问后重试。',NotFoundError:'未找到麦克风，请检查输入设备后重试。',NotReadableError:'无法读取麦克风，请检查系统的输入设备与权限。'}[err.name]
+    notice(message || err.message)
+  } finally {
+    if(captureLease===lease || !captureLease){
+      connecting=false
+      $('connect-label').textContent=connected?'挂断语音':'连接语音'
+      renderFn()
+    }
+  }
+}
+$('voice-connect').onclick=()=>{
+  if(fnHeld){endFnCapture();return}
+  if(connected)voice.disconnect()
+  else void startCapture()
+}
+$('discard-input').onclick=discardInput
+$('stop-speaking').onclick=stopSpeech
+function renderSpeechToggle() {
+  const toggle=$('play-toggle')
+  toggle.setAttribute('aria-pressed',String(enabledSpeech))
+  toggle.title='使用 OpenAI 合成语音朗读 Viki 的新回复'
+  toggle.firstElementChild.replaceChildren(icon(enabledSpeech ? 'volume' : 'mute'))
+  toggle.lastElementChild.textContent=enabledSpeech ? '自动播报已开启' : '自动播报已关闭'
+}
+function setSpeech(value) {
+  enabledSpeech=value
+  remember('speech',enabledSpeech ? 'on' : 'off')
+  if (!enabledSpeech) { stopSpeech();setHeardCard(null) }
+  else void unlockSpeech()
+  renderSpeechToggle()
+}
+$('play-toggle').onclick=()=>setSpeech(!enabledSpeech)
+function setRole(role) {
+  if(!['coral','alloy','onyx'].includes(role))role='coral'
+  voiceRole=role
+  $('voice-role').value=role
+  remember('voiceRole',role)
+}
+setRole(voiceRole)
+$('voice-role').onchange=()=>{setRole($('voice-role').value);void unlockSpeech()}
+renderSpeechToggle()
+function typedChanged() {
+  inputEpoch++
+  if (voiceOwnsComposer) {
+    if (!voice.editComposer(input.value)) input.value=voiceDraft.composerText
+  } else {
+    if (!input.value.trim()) typedBinding=undefined
+    else typedBinding??=sendTarget(false)
+    remember('composerBinding',JSON.stringify(typedBinding ?? null))
+    remember('composerText',input.value)
+  }
+  if (retryInComposer) resetTypedRetry()
+  void syncGuard()
+}
+function clearComposer() {
+  input.value=''
+  typedBinding=undefined
+  remember('composerText','')
+  remember('composerBinding','null')
+}
+function resetTypedRetry() {
+  typedRetry=null
+  retryInComposer=false
+  recoveredTyped=false
+  remember('composerOutgoing','')
+}
+input.oninput=typedChanged
+input.addEventListener('keydown',event=>{
+  if (event.key==='Enter' && !event.shiftKey && !event.isComposing && event.keyCode!==229) {
+    event.preventDefault()
+    if (!$('send-text').disabled) $('composer').requestSubmit()
+  }
+})
+$('composer').onsubmit=async event=>{
+  event.preventDefault()
+  const text=input.value.trim()
+  if ($('send-text').disabled || !text) return
+  input.focus()
+  void unlockSpeech()
+  if (voiceOwnsComposer) {
+    voiceSending=true
+    renderGuard()
+    try { await (voiceDraft.retrying ? voice.retry() : voice.submit()) }
+    catch (error) { notice(error.message) }
+    finally { voiceSending=false; renderGuard() }
+    return
+  }
+  const attempt=typedRetry || {raw:input.value,binding:typedBinding,epoch:inputEpoch,payload:{
+    id:crypto.randomUUID(),text,mode:'typed',...typedBinding,questionId:state.questions.length===1 ? state.questions[0].id : null
+  }}
+  clearComposer()
+  await sendTyped(attempt)
+}
+async function sendTyped(attempt) {
+  const {payload,epoch}=attempt
+  let ack
+  typedRetry=null
+  retryInComposer=false
+  recoveredTyped=false
+  typedSending=true
+  remember('composerOutgoing',JSON.stringify({...attempt,visible:false}))
+  void syncGuard()
+  try {
+    const result=await request('/api/message',payload)
+    applyState(result.state)
+    ack=sendAcknowledgement(result.state,payload.id)
+    remember('composerOutgoing','')
+  } catch (err) {
+    typedRetry=attempt
+    if (!voiceOwnsComposer && !input.value) {
+      input.value=attempt.raw
+      typedBinding=attempt.binding
+      remember('composerText',input.value)
+      remember('composerBinding',JSON.stringify(typedBinding ?? null))
+      retryInComposer=true
+    }
+    remember('composerOutgoing',JSON.stringify({...attempt,visible:retryInComposer}))
+    notice(err.message)
+  }
+  finally {
+    typedSending=false
+    void syncGuard()
+  }
+  if (ack) await finishSend(payload.id,{...ack,epoch},true,false)
+}
+$('retry-previous').onclick=async()=>{
+  if (typedRetry) await sendTyped(typedRetry)
+  else if (voiceDraft.retrying) await voice.retry()
+}
+for (const btn of document.querySelectorAll('[data-example]')) btn.onclick=()=>{
+  if (input.readOnly) return
+  input.value=btn.dataset.example
+  typedChanged()
+  input.focus()
+}
+
+const panelInfo={mail:['模拟邮箱','inbox'],calendar:['日历','calendar'],memory:['用户记忆','memory'],trace:['执行记录','activity'],history:['历史草稿','history']}
+function openPanel(kind,id) {
+  panel={kind,id}
+  rendered.delete('panel')
+  editingMemory=null
+  confirmingForget=null
+  renderPanel()
+  if (!dialog.open) dialog.showModal()
+}
+function renderPanel() {
+  if (!panel) return
+  const {kind,id}=panel
+  const content=$('dialog-content')
+  const source={mail:state.sent,calendar:state.calendarEvents,memory:state.memories,trace:state.trace,history:state.history}[kind]
+  if (!changed('panel',[kind,id,source,kind==='mail' && state.sendPermission,kind==='trace' && state.mockNextFailure,editingMemory,confirmingForget])) return
+  if (kind==='memory' && editingMemory && content.querySelector('[data-editing]')?.dataset.editing===editingMemory) return
+  $('dialog-title').textContent=panelInfo[kind][0]
+  $('dialog-icon').replaceChildren(icon(panelInfo[kind][1]))
+  if (kind==='mail') {
+    const enabled=state.sendPermission?.enabled===true
+    const permission=element('section','send-permission',
+      element('div','task-line',element('h3','','模拟邮件免重复确认'),element('span','task-status'+(enabled?' good':''),enabled?'已启用':'未启用')),
+      element('p','meta',enabled ? '只有你明确要求发送时，Viki 才会投递到模拟邮箱。'
+        : '要启用，可对当前邮件说或输入“确认发送，后续不需要二次确认”。许可仅适用于明确要求投递的模拟邮件。'))
+    if (enabled) permission.append(button('撤销免重复确认','secondary small',()=>act('revokeSendPermission')))
+    const entries=[...source].reverse().map(item=>mailEntry(item))
+    keepDetails(content,[permission,...(entries.length ? entries : [emptyView('模拟邮箱里还没有邮件','完成投递后，可以在这里查看邮件和回执。')])])
+  } else if (kind==='calendar') {
+    content.replaceChildren(calendarView(source))
+  } else if (kind==='history') {
+    const target=source.find(item=>item.id===id)
+    content.replaceChildren(target ? mailEntry(target,true) : emptyView('草稿已更新','请关闭后重新打开。'))
+  } else if (kind==='trace') {
+    const armed=state.mockNextFailure===true
+    const fail=button(armed ? '取消模拟失败' : '模拟下次发送失败','secondary small',async()=>{
+      fail.disabled=true
+      if (await act(armed ? 'clearSimulatedFailure' : 'simulateFailure')) notice(armed ? '已取消模拟发送失败。' : '已设置下一次模拟发送失败。')
+      fail.disabled=false
+    })
+    const controls=element('div','trace-controls',element('span','meta',armed ? '已预设故障：模拟邮箱将拒绝下一次投递。' : '下一次模拟邮箱投递未预设拒绝。'),fail)
+    const rows=[...source].reverse().map(traceRow)
+    keepDetails(content,[controls,...(rows.length ? rows : [emptyView('暂无执行记录','提交发言后可查看步骤与工具回执。')])])
+  } else {
+    const rows=[...source].reverse().map(item=>{
+      if (item.id===editingMemory) {
+        const editor=element('textarea','memory-editor')
+        editor.value=item.text
+        editor.setAttribute('aria-label','更正记忆内容')
+        const row=element('div','entry-card',element('h3','','更正记忆'),editor,
+          element('div','action-row',button('保存','primary small',async()=>{
+            const text=editor.value.trim()
+            if (!text) { editor.focus(); return }
+            if (await act('editMemory',{memoryId:item.id,text})) { editingMemory=null; renderPanel() }
+          }),button('取消','secondary small',()=>{editingMemory=null;renderPanel()})))
+        row.dataset.editing=item.id
+        return row
+      }
+      if (item.id===confirmingForget) return element('div','entry-card',element('h3','','忘记这条记忆？'),element('p','',item.text),
+        element('div','action-row',button('确认忘记','primary small',async()=>{
+          if (await act('forget',{memoryId:item.id})) { confirmingForget=null; renderPanel() }
+        }),button('保留','secondary small',()=>{confirmingForget=null;renderPanel()})))
+      return memoryEntry(item,()=>{editingMemory=item.id;confirmingForget=null;renderPanel();content.querySelector('textarea')?.focus()},
+        ()=>{confirmingForget=item.id;editingMemory=null;renderPanel()})
+    })
+    content.replaceChildren(...(rows.length ? rows : [emptyView('还没有已确认的记忆','澄清过的选择和长期偏好会显示在这里。')]))
+  }
+}
+for (const btn of document.querySelectorAll('[data-panel]')) btn.onclick=()=>openPanel(btn.dataset.panel)
+const draftView=bindDraftView({dialog,request,readAloud:doc=>readDraftAloud(doc),stopSpeaking:stopSpeech,act,refreshButtons:renderGuard,
+  onOpen:()=>{selectedDocument={};panel=null;editingMemory=null;confirmingForget=null},
+  onShown:({taskId,revision})=>chooseDocument({taskId,revision})})
+function closeDialog() {
+  if (!draftView.close()) dialog.close()
+}
+$('close-dialog').onclick=closeDialog
+dialog.addEventListener('cancel',event=>{
+  if (draftView.close()) event.preventDefault()
+})
+dialog.addEventListener('close',()=>{
+  if (!dialog.open) { panel=null;editingMemory=null;confirmingForget=null }
+})
+dialog.addEventListener('click',e=>{
+  if (e.target!==dialog) return
+  const r=dialog.getBoundingClientRect()
+  if (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom) closeDialog()
+})
+void refresh().catch(err=>notice(err.message))
+function renderFn(){
+  const hint=$('fn-hint')
+  hint.textContent=fnHeld?'Fn · 松开挂断':fnMode==='permission'?'Fn · 需要系统权限':'按住 Fn 说话'
+  $('fn-enable').hidden=!['permission','unavailable'].includes(fnMode)
+  $('voice-connect').disabled=connecting || !online || !hotkeySession
+  hint.title=fnMode==='permission'?'要优先响应系统 Fn，请在 macOS「隐私与安全性 → 辅助功能」中允许启动 Viki 的应用，然后重新打开工作台。':fnMode==='native'?'按住 Fn 开始听写，松开后挂断并校对。':'按住 Fn 开始听写，松开后挂断并校对。需要浏览器能接收到此键。'
+}
+$('fn-enable').onclick=async()=>{
+  try{
+    await request('/api/hotkey/enable',{})
+    notice('请在 macOS 系统设置中允许 Viki 的辅助功能访问，随后再点一次“启用系统 Fn”。')
+  }catch(e){notice(e.message)}
+}
+const fn=bindFnHotkey(window,{
+  available:()=>online && Boolean(hotkeySession) && !leaving,
+  focus:()=>{void request('/api/hotkey/focus',{}).catch(()=>{})},
+  press:(phase,sequence)=>{void request('/api/hotkey/press',{session:hotkeySession,phase,sequence}).catch(err=>notice(err.message))},
+  status:mode=>{fnMode=mode;renderFn()},
+  toggle:phase=>{
+    if(phase==='up'){endFnCapture();return}
+    if(phase!=='down' || fnHeld)return
+    if(!connected && navigator.userActivation?.hasBeenActive===false){
+      if(dialog.open){
+        notice('首次拾音需要激活工作台。请按 Esc 关闭面板，再用 Tab 选择“连接语音”，按 Enter 连接。')
+        return
+      }
+      $('voice-connect').focus()
+      notice('首次拾音需要激活工作台。请在本页按 Enter 连接语音，并允许浏览器使用麦克风。')
+      return
+    }
+    fnHeld=true
+    stopSpeech()
+    renderFn()
+    void unlockSpeech()
+    if(connected || connecting)voice.holdCapture()
+    else void startCapture(true)
+  }
+})
+const events=new EventSource('/api/events?fn=1&clientId='+encodeURIComponent(clientId))
+events.addEventListener('hotkey-session',event=>{hotkeySession=event.data;renderFn()})
+events.addEventListener('hotkey-status',event=>fn.update(event.data))
+renderFn()
+events.addEventListener('hotkey-toggle',event=>fn.dispatch(event.data))
+events.addEventListener('open',()=>{if(document.hasFocus())void request('/api/hotkey/focus',{}).catch(()=>{})})
+let resuming=true
+events.addEventListener('state',event=>{
+  let fresh
+  try { fresh=JSON.parse(event.data) } catch { return }
+  if (resuming) {
+    replies.reset()
+    resuming=false
+    setOnline(true)
+    void syncGuard(true)
+  }
+  applyState(fresh)
+})
+events.onerror=()=>{
+  resuming=true
+  fn.reset()
+  hotkeySession=null
+  setOnline(false)
+  fnHeld=false
+  connecting=false
+  finalizingHolds.clear()
+  releaseCapture()
+  voice.disconnect()
+  stopSpeech()
+}
+window.addEventListener('pagehide',()=>{
+  leaving=true
+  clearTimeout(expiryTimer)
+  stopSpeech()
+  fn.close()
+  events.close()
+  voice.disconnect()
+  navigator.sendBeacon('/api/disconnect',new Blob([JSON.stringify({clientId,leaving:true})],{type:'application/json'}))
+})
+window.addEventListener('pageshow',event=>{ if (event.persisted) location.reload() })

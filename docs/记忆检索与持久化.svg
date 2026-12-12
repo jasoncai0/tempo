@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="998" viewBox="0 0 980 998" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">Viki 的记忆写入、检索与持久化</title>
+  <desc id="desc">明确的长期偏好、项目别名约定和已答澄清问题分别写入本机 SQLite。检索先筛选有效记录，再按字段及关键词匹配。模型路由读取有效偏好和约定，创建草稿按主题挑选偏好，定位任务按别名缩小候选，回顾上次选择则读取最近一条有效的澄清记录。更正递增版本，忘记将当前记录标为失效。</desc>
+  <defs>
+    <style>
+      text {font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#193e37}
+      .title {font-size:30px;font-weight:650}
+      .label {font-size:21px;font-weight:600}
+      .body {font-size:17px;fill:#39574e}
+      .type {font-family:"SFMono-Regular",Consolas,monospace;font-size:15px;fill:#527468}
+      .white {fill:#fff}
+      .light {fill:#e4f1ec}
+      .warm {fill:#784813}
+      .card {fill:#fff;stroke:#aac5b7;stroke-width:1.6}
+      .use {fill:#edf6ef;stroke:#93b39f;stroke-width:1.6}
+      .rail,.flow {fill:none;stroke:#426961;stroke-width:2;stroke-linejoin:round}
+      .flow {marker-end:url(#arrow)}
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#426961"/></marker>
+  </defs>
+  <rect width="980" height="998" rx="20" fill="#fafbf7"/>
+  <text class="title" x="38" y="50">Viki 怎样记住约定，又在什么时候用上？</text>
+  <text class="body" x="38" y="80">本机单用户、一个全局会话。三类记忆分别保存，读取时按当前任务选择。</text>
+
+  <g>
+    <rect class="card" x="38" y="104" width="288" height="145" rx="12"/>
+    <text class="label" x="55" y="135">长期偏好</text>
+    <text class="type" x="55" y="157">preference</text>
+    <text class="body" x="55" y="187">“以后邮件都简短些。”</text>
+    <text class="body" x="55" y="214">保存风格或内容范围。重复选择</text>
+    <text class="body" x="55" y="238">“只看风险”须先确认设为默认。</text>
+
+    <rect class="card" x="346" y="104" width="288" height="145" rx="12"/>
+    <text class="label" x="363" y="135">项目约定</text>
+    <text class="type" x="363" y="157">convention</text>
+    <text class="body" x="363" y="187">“以后我说周报，是指 Atlas。”</text>
+    <text class="body" x="363" y="214">从明确约定中提取别名“周报”</text>
+    <text class="body" x="363" y="238">和项目名 Atlas。</text>
+
+    <rect class="card" x="654" y="104" width="288" height="145" rx="12"/>
+    <text class="label" x="671" y="135">澄清答复</text>
+    <text class="type" x="671" y="157">clarification</text>
+    <text class="body" x="671" y="187">“第二封。”</text>
+    <text class="body" x="671" y="214">保存原话、选项顺序与所选编号。</text>
+    <text class="body" x="671" y="238">选项有版本时一并绑定。</text>
+  </g>
+  <path class="rail" d="M182 249V270H798V249 M490 249V270"/>
+  <path class="flow" d="M490 270V289"/>
+
+  <g>
+    <rect class="card" x="38" y="293" width="904" height="169" rx="12"/>
+    <text class="label" x="58" y="325">本机 SQLite</text>
+    <text class="body" x="212" y="325">viki_records 按记录类型和编号保存 JSON，viki_events 追加操作事件。</text>
+    <text class="body" x="58" y="355">memory 保存当前文本、作用域、生效状态和版本。偏好、项目约定写入时另存 memoryVersion。</text>
+    <text class="body" x="58" y="382">澄清记忆通过 questionId 指回原问题，问题记录也保留对应的 memoryId。</text>
+    <path d="M58 398H922" stroke="#d4e3d9"/>
+    <text class="body" x="58" y="424">更正时递增版本。面板更正澄清时修改说明文字，原回答和所选对象仍可追溯。</text>
+    <text class="body" x="58" y="449">忘记时将该记录标为 active = false，版本加一。后续检索跳过这条记录。</text>
+  </g>
+  <path class="flow" d="M490 462V490"/>
+
+  <g text-anchor="middle">
+    <rect x="75" y="494" width="830" height="78" rx="12" fill="#205648"/>
+    <text class="label white" x="490" y="526">读取 memory，筛出 active = true 的记录</text>
+    <text class="body light" x="490" y="553">按类型、作用域、别名或主题关键词匹配。当前没有向量嵌入（embedding）或相似度排序。</text>
+  </g>
+  <path class="rail" d="M490 572V834"/>
+  <path class="flow" d="M490 666H470"/><path class="flow" d="M490 666H510"/>
+  <path class="flow" d="M490 834H470"/><path class="flow" d="M490 834H510"/>
+
+  <g>
+    <rect class="use" x="38" y="600" width="428" height="138" rx="12"/>
+    <text class="label" x="58" y="632">模型路由</text>
+    <text class="body" x="58" y="663">需要模型判断意图时，传入全部有效的偏好</text>
+    <text class="body" x="58" y="690">与项目约定，每条包含编号、文本和版本。</text>
+    <text class="body" x="58" y="717">规则已识别意图时，可直接执行对应分支。</text>
+
+    <rect class="use" x="514" y="600" width="428" height="138" rx="12"/>
+    <text class="label" x="534" y="632">创建草稿</text>
+    <text class="body" x="534" y="663">按主题选取通用邮件偏好和匹配的专用偏好。</text>
+    <text class="body" x="534" y="690">同类偏好中专用优先，本轮明确要求优先。</text>
+    <text class="body" x="534" y="717">任务用 memoryRefs 记录匹配的编号与版本。</text>
+
+    <rect class="use" x="38" y="768" width="428" height="138" rx="12"/>
+    <text class="label" x="58" y="800">按别名定位任务</text>
+    <text class="body" x="58" y="831">别名命中“周报”后，在相关主题中优先</text>
+    <text class="body" x="58" y="858">找含 Atlas 的任务。项目名无命中时，回到</text>
+    <text class="body" x="58" y="885">相关主题候选。多封匹配时再问用户。</text>
+
+    <rect class="use" x="514" y="768" width="428" height="138" rx="12"/>
+    <text class="label" x="534" y="800">回顾上次选择</text>
+    <text class="body" x="534" y="831">“上次我选了哪封？”读取最近一条有效的</text>
+    <text class="body" x="534" y="858">澄清记录，回答当时选了什么。记录绑定</text>
+    <text class="body" x="534" y="885">原问题和原选项，可查回当时的版本。</text>
+  </g>
+
+  <rect x="38" y="932" width="904" height="48" rx="10" fill="#fff4dd" stroke="#c0914e" stroke-width="1.6"/>
+  <text class="body warm" x="58" y="962">例如，周报默认简短。本次说“这封详细写”，本封按详细风格起草，下次周报仍默认简短。</text>
+</svg>

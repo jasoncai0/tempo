@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="946" viewBox="0 0 1000 946" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">Viki 多任务应答归属流程</title>
+  <desc id="desc">一条发言进入全局 Inbox。普通聊天直接回答；澄清答复定位原问题；任务指令按点名、当前焦点或唯一候选定位。对象有歧义时向用户提问。确定对象后执行，发送邮件还要核对冻结版本及授权。后台结果按原任务和版本返回，保留用户当前的对话焦点。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9Z" fill="#426961"/></marker>
+    <marker id="return" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#945d1c"/></marker>
+    <style>
+      text {font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#193e37}
+      .heading {font-size:30px;font-weight:650}
+      .label {font-size:20px;font-weight:600}
+      .body {font-size:16px;fill:#39574e}
+      .branch {font-size:15px;font-weight:600;fill:#355a51}
+      .warm {fill:#77460e}
+      .light {fill:#fff}
+      .pale {fill:#deeee6}
+      .box {fill:#fff;stroke:#a8c3b6;stroke-width:1.6}
+      .action {fill:#edf6ef;stroke:#87ae99;stroke-width:1.6}
+      .gate {fill:#fff4dd;stroke:#c0914e;stroke-width:1.6}
+      .flow {fill:none;stroke:#426961;stroke-width:2;stroke-linejoin:round;marker-end:url(#arrow)}
+      .trunk {fill:none;stroke:#426961;stroke-width:2;stroke-linejoin:round}
+      .back {fill:none;stroke:#945d1c;stroke-width:2;stroke-dasharray:6 5;stroke-linejoin:round;marker-end:url(#return)}
+    </style>
+  </defs>
+  <rect width="1000" height="946" rx="20" fill="#fafbf7"/>
+  <text class="heading" x="48" y="55">多任务并行时，一句回答归到哪里？</text>
+
+  <!-- Incoming turn and three intent branches -->
+  <g text-anchor="middle">
+    <rect x="300" y="85" width="400" height="76" rx="13" fill="#205648"/>
+    <text class="label light" x="500" y="117">用户发言进入全局 Inbox</text>
+    <text class="body pale" x="500" y="143">记录本轮发言及其关联的问题或预览</text>
+    <path class="trunk" d="M500 161V187 M185 187H815"/>
+    <path class="flow" d="M185 187V211"/><path class="flow" d="M500 187V211"/><path class="flow" d="M815 187V211"/>
+    <rect class="box" x="48" y="215" width="274" height="86" rx="11"/>
+    <text class="label" x="185" y="250">普通聊天</text>
+    <text class="body" x="185" y="279">直接回答，保留对话焦点</text>
+    <rect class="box" x="363" y="215" width="274" height="86" rx="11"/>
+    <text class="label" x="500" y="250">回答澄清或发送预览</text>
+    <text class="body" x="500" y="279">例如“第二项”“确认发送”</text>
+    <rect class="box" x="678" y="215" width="274" height="86" rx="11"/>
+    <text class="label" x="815" y="250">新建或继续任务</text>
+    <text class="body" x="815" y="279">例如“把给 Maya 的那封改短”</text>
+    <path class="flow" d="M500 301V329"/><path class="flow" d="M815 301V329"/>
+    <rect class="box" x="363" y="333" width="274" height="116" rx="11"/>
+    <text class="label" x="500" y="363">定位原问题或预览</text>
+    <text class="body" x="500" y="389">澄清优先使用问题编号</text>
+    <text class="body" x="500" y="413">无编号时检查唯一待答问题</text>
+    <text class="body" x="500" y="437">发件确认核对预览与草稿版本</text>
+    <rect class="box" x="678" y="333" width="274" height="116" rx="11"/>
+    <text class="label" x="815" y="363">定位任务</text>
+    <text class="body" x="815" y="389">点名时匹配收件人、主题等线索</text>
+    <text class="body" x="815" y="413">省略时看焦点或唯一候选</text>
+    <text class="body" x="815" y="437">明确新建时创建独立任务</text>
+    <path class="trunk" d="M500 449V468H815V449"/>
+    <path class="flow" d="M658 468V485"/>
+  </g>
+
+  <!-- Ambiguous replies return through the same Inbox -->
+  <g text-anchor="middle">
+    <path class="gate" d="M658 489 806 533 658 577 510 533Z"/>
+    <text class="label warm" x="658" y="540">对象能唯一确定？</text>
+    <path class="flow" d="M510 533H326"/>
+    <text class="branch" x="412" y="519">不能</text>
+    <rect class="gate" x="48" y="488" width="274" height="91" rx="11"/>
+    <text class="label warm" x="185" y="523">询问用户</text>
+    <text class="body warm" x="185" y="551">“哪封邮件？”或“哪道问题？”</text>
+    <path class="back" d="M48 533H20V123H296"/>
+    <text class="branch warm" x="159" y="112">用户回答，进入下一轮</text>
+    <path class="flow" d="M658 577V603"/>
+    <text class="branch" x="680" y="598">能</text>
+    <rect class="action" x="437" y="607" width="442" height="75" rx="11"/>
+    <text class="label" x="658" y="637">将本轮操作绑定到选定对象</text>
+    <text class="body" x="658" y="663">回答原问题，或对指定任务、草稿版本执行</text>
+  </g>
+
+  <!-- Execution and return path -->
+  <g text-anchor="middle">
+    <path class="trunk" d="M658 682V700 M297 700H767"/>
+    <path class="flow" d="M297 700V716"/><path class="flow" d="M767 700V716"/>
+    <rect class="action" x="110" y="720" width="374" height="96" rx="11"/>
+    <text class="label" x="297" y="753">查询、改稿或登记日程</text>
+    <text class="body" x="297" y="781">读取目标状态，或写入对应的版本、日程</text>
+    <rect class="gate" x="580" y="720" width="374" height="96" rx="11"/>
+    <text class="label warm" x="767" y="750">发送邮件</text>
+    <text class="body warm" x="767" y="776">冻结收件人和正文，核对版本与授权</text>
+    <text class="body warm" x="767" y="801">当前草稿即预览，确认一次后投递</text>
+    <path class="trunk" d="M297 816V838H767V816"/>
+    <path class="flow" d="M532 838V851"/>
+    <rect x="188" y="855" width="688" height="68" rx="12" fill="#205648"/>
+    <text class="label light" x="532" y="884">按原任务返回结果，发送状态以邮箱回执为准</text>
+    <text class="body pale" x="532" y="908">后台完成通知保留当前焦点。用户可以点选任务或说出要切换的对象。</text>
+  </g>
+</svg>

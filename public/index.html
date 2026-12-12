@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#16473e">
+  <title>Viki · 语音工作台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='13' fill='%2317473f'/%3E%3Cpath d='M10 24v3m7-12v17m7-21v26m7-19v13m7-9v4' fill='none' stroke='%23d5f8a6' stroke-width='3.6' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand" aria-label="Viki 个人语音助手">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="wordmark">Viki</span><span class="brand-caption">个人语音助手</span>
+      </div>
+      <nav aria-label="工作台工具">
+        <button class="nav-item" data-panel="mail"><span data-icon="inbox"></span><span>模拟邮箱</span><span id="mail-count" class="nav-count" hidden></span></button>
+        <button class="nav-item" data-panel="calendar"><span data-icon="calendar"></span><span>日历</span></button>
+        <button class="nav-item" data-panel="memory"><span data-icon="memory"></span><span>记忆</span></button>
+        <button class="nav-item" data-panel="trace"><span data-icon="activity"></span><span>执行记录</span></button>
+        <a id="evaluation-link" class="nav-item" href="http://127.0.0.1:4318/eval" target="_blank" rel="noopener">评测后台</a>
+      </nav>
+    </div>
+  </header>
+  <main class="workspace">
+    <div class="page-title"><div><h1>语音工作台</h1><p>与 Viki 对话，整理项目资料、起草邮件。</p></div>
+      <span id="service-status" class="service-status" role="status"><i></i><span>正在连接服务</span></span>
+    </div>
+    <div id="notice" class="notice" role="alert" hidden><span data-icon="info"></span><span id="notice-text"></span><button id="dismiss-notice" class="icon-button" aria-label="关闭提示"><span data-icon="x"></span></button></div>
+    <div class="workspace-grid">
+      <div class="voice-column">
+        <section class="panel chat-panel" aria-labelledby="chat-title">
+          <div class="panel-title"><span class="section-icon"><span data-icon="chat"></span></span><h2 id="chat-title">全局对话</h2>
+            <button id="play-toggle" class="quiet-button trailing" aria-pressed="true"><span data-icon="volume"></span><span>自动播报已开启</span></button>
+          </div>
+          <div class="speech-settings"><label for="voice-role">AI 合成音色</label><select id="voice-role">
+            <option value="coral">温暖</option><option value="alloy">清晰</option><option value="onyx">沉稳</option>
+          </select><details><summary>语音指令</summary><p>草稿就绪后，说“确认发送”即可投递到模拟邮箱。有多封草稿时，可以先说“切到给 Leo 的那封邮件”。也可以说“有哪些待确认”“读一下给 Leo 的发送预览”或“取消发送”。手动模式可说“把上一句改成……”和“提交发言”。也可以说“关闭语音播报”“切换到沉稳音色”或“挂断语音”。</p></details></div>
+          <div id="chat-feed" class="chat-feed" role="log" aria-label="对话记录" tabindex="0" aria-live="polite"></div>
+          <div id="chat-empty" class="chat-empty"><p>试试这样说</p>
+            <button class="suggestion" data-example="看看这周的项目资料，给 Maya 起草一封进展邮件。"><span>给 Maya 起草一封本周进展邮件</span><span data-icon="corner-arrow"></span></button>
+            <button class="suggestion" data-example="你能帮我做些什么？"><span>你能帮我做些什么？</span><span data-icon="corner-arrow"></span></button>
+          </div>
+          <button id="pending-jump" class="secondary small" hidden></button>
+          <form id="composer" class="composer">
+            <div class="composer-tools" id="voice-stage">
+              <button type="button" id="voice-connect" aria-keyshortcuts="Fn" class="mic-control" aria-pressed="false"><span data-icon="mic"></span><span id="connect-label">连接语音</span></button>
+              <div class="segmented" role="group" aria-label="选择发言方式">
+                <button type="button" data-mode="auto" aria-pressed="true">说完自动提交</button><button type="button" data-mode="manual" aria-pressed="false">手动提交</button>
+              </div>
+              <button type="button" id="stop-speaking" class="quiet-button" hidden><span data-icon="stop"></span>停止播报</button>
+            </div>
+            <div class="input-wrap"><textarea id="message-input" rows="2" maxlength="8000" placeholder="输入文字，或连接语音开始听写…" aria-label="输入文字发言或编辑听写结果"></textarea>
+              <button class="send-button" type="submit" id="send-text" aria-label="提交文字发言" title="提交文字发言" disabled><span data-icon="arrow-up"></span></button></div>
+            <div class="composer-footer"><span id="fn-hint" title="按住听写，松开挂断并校对">按住 Fn 说话</span><button type="button" id="fn-enable" class="quiet-button" hidden>启用系统 Fn</button><span id="voice-status" role="status">麦克风未连接</span><button type="button" id="retry-previous" class="quiet-button" hidden>重试上一条发言</button><button type="button" id="discard-input" class="quiet-button" hidden>清空</button><span class="keyboard-hint"><span data-icon="keyboard"></span>Enter 提交 · Shift + Enter 换行</span></div>
+          </form>
+        </section>
+      </div>
+      <aside class="task-column" aria-label="任务与历史草稿">
+        <section class="panel tasks-panel" aria-labelledby="task-title">
+          <div class="panel-title"><span class="section-icon"><span data-icon="layers"></span></span><h2 id="task-title">任务与草稿</h2><span class="section-count trailing" id="tasks-count">0 项</span></div>
+          <div id="pending-list"></div>
+          <div id="task-list"></div>
+          <div class="task-empty" id="task-empty"><div class="empty-paper" aria-hidden="true"><div class="paper-back"></div><div class="paper-front"><span data-icon="file"></span><i></i><i></i></div><div class="paper-accent"><span data-icon="pen"></span></div></div>
+            <h3>还没有任务</h3><p>让 Viki 起草一封邮件，<br>就能在这里查看进度和草稿。</p>
+          </div>
+        </section>
+        <section id="history-panel" class="panel history-panel" aria-labelledby="history-title" hidden>
+          <div class="panel-title"><span class="section-icon"><span data-icon="history"></span></span><h2 id="history-title">历史草稿</h2></div>
+          <div id="history-list"></div>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <dialog id="tool-dialog" aria-labelledby="dialog-title">
+    <header class="dialog-header"><span class="section-icon" id="dialog-icon"></span><h2 id="dialog-title"></h2><button id="close-dialog" class="icon-button trailing" aria-label="关闭窗口" autofocus><span data-icon="x"></span></button></header>
+    <div class="dialog-content" id="dialog-content"></div>
+  </dialog>
+</body>
+</html>

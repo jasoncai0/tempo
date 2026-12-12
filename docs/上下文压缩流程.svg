@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="858" viewBox="0 0 1000 858" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">Viki 的上下文压缩与模型路由</title>
+  <desc id="desc">从上次水位起，已处理的用户发言超过四轮且这些发言合计达到默认的一千六百八十个 UTF-16 码元时更新摘要。若在第八轮首次触发，就将第一至四轮的编号写入最新摘要，水位更新至四，第五至八轮保留在最近对话范围。数据库保有全部原消息。需要模型判断意图时，才组装最新摘要、至多十二条最近消息、当前输入、任务及其他实时状态。</desc>
+  <defs>
+    <style>
+      text {font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#193e37}
+      .title {font-size:30px;font-weight:650}
+      .label {font-size:21px;font-weight:600}
+      .body {font-size:17px;fill:#39574e}
+      .small {font-size:16px;fill:#39574e}
+      .strong {font-size:17px;font-weight:600}
+      .warm {fill:#794910}
+      .white {fill:#fff}
+      .light {fill:#e3efe8}
+      .turn {font-size:20px;font-weight:600}
+      .flow {fill:none;stroke:#426961;stroke-width:2;stroke-linejoin:round;marker-end:url(#arrow)}
+      .bracket {fill:none;stroke:#7c9c8b;stroke-width:1.8;stroke-linejoin:round}
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#426961"/></marker>
+  </defs>
+
+  <rect width="1000" height="858" rx="20" fill="#fafbf7"/>
+  <text class="title" x="48" y="54">长对话何时压缩，模型还能看到哪些消息？</text>
+  <text class="body" x="48" y="84">一轮按一条已处理的用户发言计数。助手回复可以进入最近消息，但不计入压缩门槛。</text>
+
+  <rect x="48" y="109" width="560" height="100" rx="12" fill="#fff4dd" stroke="#c0914e" stroke-width="1.6"/>
+  <text class="label warm" x="69" y="143">从上次水位起，两个条件是否同时满足？</text>
+  <text class="body warm" x="69" y="172">已处理发言超过 4 轮，且这些发言的正文长度合计</text>
+  <text class="body warm" x="69" y="199">达到默认阈值 1,680 个 UTF-16 码元。</text>
+  <path class="flow" d="M608 159H692"/>
+  <text class="small" x="631" y="146">未达到</text>
+  <rect x="698" y="122" width="254" height="73" rx="11" fill="#fff" stroke="#a8c3b6" stroke-width="1.6"/>
+  <text class="strong" x="718" y="151">沿用已有摘要与水位</text>
+  <text class="small" x="718" y="177">等后续发言再检查。</text>
+
+  <path class="flow" d="M328 209V244"/>
+  <text class="small" x="344" y="234">达到</text>
+  <text class="label" x="48" y="278">假设从水位 0 开始，到第 8 轮首次触发</text>
+  <g text-anchor="middle">
+    <g fill="#f7e8c9" stroke="#c9a76b">
+      <rect x="48" y="296" width="100" height="51" rx="9"/>
+      <rect x="159" y="296" width="100" height="51" rx="9"/>
+      <rect x="270" y="296" width="100" height="51" rx="9"/>
+      <rect x="381" y="296" width="100" height="51" rx="9"/>
+    </g>
+    <g class="turn warm">
+      <text x="98" y="329">第 1 轮</text><text x="209" y="329">第 2 轮</text>
+      <text x="320" y="329">第 3 轮</text><text x="431" y="329">第 4 轮</text>
+    </g>
+    <g fill="#e1efe4" stroke="#85a992">
+      <rect x="519" y="296" width="100" height="51" rx="9"/>
+      <rect x="630" y="296" width="100" height="51" rx="9"/>
+      <rect x="741" y="296" width="100" height="51" rx="9"/>
+      <rect x="852" y="296" width="100" height="51" rx="9"/>
+    </g>
+    <g class="turn">
+      <text x="569" y="329">第 5 轮</text><text x="680" y="329">第 6 轮</text>
+      <text x="791" y="329">第 7 轮</text><text x="902" y="329">第 8 轮</text>
+    </g>
+    <path class="bracket" d="M48 353V363H481V353 M519 353V363H952V353"/>
+    <path class="flow" d="M265 363V386 M735 363V386"/>
+  </g>
+
+  <rect x="48" y="391" width="433" height="155" rx="12" fill="#fff" stroke="#c9a76b" stroke-width="1.6"/>
+  <text class="label warm" x="68" y="424">第 1–4 轮写入本次摘要</text>
+  <text class="body" x="68" y="454">记录本批来源发言编号、截止轮与累计覆盖数。</text>
+  <text class="body" x="68" y="481">一并保存当时的任务、版本、主题、收件人、</text>
+  <text class="body" x="68" y="508">状态和待答问题编号。累计水位从 0 升至 4。</text>
+
+  <rect x="519" y="391" width="433" height="155" rx="12" fill="#edf6ef" stroke="#87ae99" stroke-width="1.6"/>
+  <text class="label" x="539" y="424">第 5–8 轮留在最近对话范围</text>
+  <text class="body" x="539" y="454">第 5 轮用户发言是此时的读取起点。</text>
+  <text class="body" x="539" y="481">下一次检查从水位 4 之后计数，</text>
+  <text class="body" x="539" y="508">这 4 轮会和后来的发言一起判断。</text>
+
+  <text class="strong" x="48" y="588">每次更新只保留一条最新摘要。</text>
+  <text class="body" x="313" y="588">累计覆盖数继续增长，来源编号只记本批。原始对话始终保留在数据库。</text>
+
+  <rect x="48" y="618" width="904" height="197" rx="13" fill="#205648"/>
+  <text class="label white" x="70" y="656">下一轮需要模型判断意图时，才拼装这些输入</text>
+  <line x1="70" y1="673" x2="930" y2="673" stroke="#6b9182"/>
+  <line x1="305" y1="690" x2="305" y2="791" stroke="#6b9182"/>
+  <line x1="637" y1="690" x2="637" y2="791" stroke="#6b9182"/>
+  <text class="strong white" x="70" y="711">最新摘要</text>
+  <text class="small light" x="70" y="742">取最近一次保存的摘要。</text>
+  <text class="small light" x="70" y="768">首次压缩前这项为空。</text>
+  <text class="strong white" x="327" y="711">最近消息，最多 12 条</text>
+  <text class="small light" x="327" y="742">从末 4 轮的起点取用户与助手消息，</text>
+  <text class="small light" x="327" y="768">过滤带记忆编号的记录，取末 12 条。</text>
+  <text class="strong white" x="659" y="711">本轮发言与实时状态</text>
+  <text class="small light" x="659" y="742">连同当前焦点、候选任务、问题、</text>
+  <text class="small light" x="659" y="768">联系人、历史索引及有效偏好。</text>
+</svg>
