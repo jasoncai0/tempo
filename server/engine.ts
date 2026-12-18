@@ -11,13 +11,13 @@ import {departurePlan, departureReply} from './departure-time.ts'
 import {deliveryInquiry, deliveryReport, refusalExplanation, claimsDeliveryFailure} from './delivery-status.ts'
 import {draftContent, explicitAddition, explicitBodyReplacement, isContentAnswer, isTransferAction} from './draft-content.ts'
 import {openDraftDocuments,draftPresentation,readDraftRequest,draftDescription,matchDraftChoices} from './draft-presentation.ts'
-import {calendarRequest,calendarPlanFromRoute,calendarQuestion,calendarAnswer,eventTimes,calendarTimeRange,type CalendarPlan} from './calendar.ts'
+import {calendarRequest,calendarPlanFromRoute,calendarQuestion,calendarAnswer,eventTimes,calendarTimeRange,calendarGuard,type CalendarPlan,type CalendarGuardEvent} from './calendar.ts'
 import {createTracer,openTraceStore,type Tracer} from './trace.ts'
 import type {LlmProvider} from './tempo-providers.ts'
 import {runIntentAgent} from './intent-agent.ts'
 
 type Decision = (request:{kind:string;instructions:string;input:any})=>Promise<any>
-type Options = {db:DatabaseSync;decide?:Decision;emit?:()=>void;delayMs?:number;now?:()=>number;contextBudget?:number;approvalTtlMs?:number;trace?:Tracer;llm?:LlmProvider}
+type Options = {db:DatabaseSync;decide?:Decision;emit?:()=>void;delayMs?:number;now?:()=>number;contextBudget?:number;approvalTtlMs?:number;trace?:Tracer;llm?:LlmProvider;calendarEvents?:(startAt:string,endAt:string)=>CalendarGuardEvent[]}
 function problem(message:string,status=409) {
   return Object.assign(new Error(message),{status,statusCode:status})
 }
@@ -31,7 +31,7 @@ const sending=(s:string)=>s==='submitting'||s==='verifying'
 const day=(d:Date)=>d.toLocaleDateString('sv-SE')
 const statuses:Record<string,string>={queued:'排队中',working:'正在整理资料',draft:'草稿就绪',awaiting_approval:'等待确认发送',awaiting_clarification:'等待澄清',submitting:'正在向模拟邮箱提交',verifying:'正在核实模拟邮箱的回执',sent:'已在模拟邮箱取得发送回执',failed:'发送或整理失败',cancelled:'已取消'}
 
-export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,contextBudget=4800,approvalTtlMs=300000,trace,llm}:Options) {
+export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,contextBudget=4800,approvalTtlMs=300000,trace,llm,calendarEvents}:Options) {
   trace ||= createTracer(openTraceStore(db,{now}))
   let sendContextId=uid('send-context'),deliveryGate=()=>true,inputGeneration=0
   const pageSendContexts=new Map<string,string>()
@@ -215,7 +215,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     return q
   }
   const candidates=(rows:any[])=>rows.map(t=>({id:t.id,label:taskLabel(t),revision:t.revision}))
-  function calendar(plan:CalendarPlan,turnId:string,sourceTurnId=turnId){
+  function calendar(plan:CalendarPlan,turnId:string,sourceTurnId=turnId,options:{allowConflict?:boolean}={}){
     const missing=calendarQuestion(plan,now())
     if(missing)return question('calendar',missing.prompt,missing.choices,{plan,field:missing.field,turnId,sourceTurnId})
     if(plan.action==='query'){
@@ -224,8 +224,32 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       const text=rows.length?rows.map(r=>calendarTimeRange(r)+'《'+r.title+'》'+(r.description?'（'+r.description+'）':'')).join('；'):plan.date+' 没有已添加的日程。'
       return say(text,{turnId})
     }
+    const times=eventTimes(plan)
+    const existingById=new Map<string,CalendarGuardEvent>()
+    for(const row of [...all('calendarEvent'),...(calendarEvents?.(times.startAt,times.endAt)??[])])if(row.id)existingById.set(row.id,row)
+    const existing=[...existingById.values()]
+    const guard=calendarGuard(plan,now(),existing,{allowConflict:options.allowConflict})
+    if(guard.status==='invalid'){
+      event('calendar.rejected','日程时间无效，已拒绝添加。',{turnId,sourceTurnId,reason:guard.reason})
+      return say('这个日程的时间无效：'+guard.reason+'。没有加入日历，请告诉我正确的时间。',{turnId})
+    }
+    if(guard.status==='past'){
+      event('calendar.rejected','已拒绝过期日程。',{turnId,sourceTurnId,startAt:guard.startAt,endAt:guard.endAt})
+      return say('这个时间已经过去了：'+calendarTimeRange(guard)+'（上海时间）。没有加入日历，请告诉我新的时间。',{turnId})
+    }
+    if(guard.status==='duplicate'){
+      event('calendar.duplicate','检测到重复日程，已提醒且未重复添加。',{turnId,sourceTurnId,calendarEventId:guard.event.id,title:guard.event.title,startAt:guard.startAt,endAt:guard.endAt})
+      return say('已经有相同日程：《'+guard.event.title+'》'+calendarTimeRange(guard)+'（上海时间）。没有重复添加。',{turnId})
+    }
+    if(guard.status==='conflict'){
+      const conflicts=guard.conflicts.slice(0,3)
+      const listing=conflicts.map(row=>calendarTimeRange(row)+'《'+row.title+'》'+(row.description?'（'+row.description+'）':'')).join('；')
+      const text='这个时间与已有日程冲突：'+listing+'。仍然要添加吗？'
+      event('calendar.conflict','检测到日程冲突，等待用户确认。',{turnId,sourceTurnId,startAt:guard.startAt,endAt:guard.endAt,conflicts:conflicts.map(row=>({id:row.id,title:row.title,startAt:row.startAt,endAt:row.endAt}))})
+      return question('calendar',text,[{id:'calendar-keep',label:'仍然添加',value:'keep'},{id:'calendar-cancel',label:'取消',value:'cancel'}],{plan,field:'conflict',turnId,sourceTurnId})
+    }
     const operationId='calendar-'+sourceTurnId
-    const stored=save('calendarEvent',{id:operationId,operationId,title:plan.title,description:plan.description||'',...eventTimes(plan),turnId,sourceTurnId,createdAt:stamp()})
+    const stored=save('calendarEvent',{id:operationId,operationId,title:plan.title,description:plan.description||'',startAt:guard.startAt,endAt:guard.endAt,timeZone:times.timeZone,defaultDuration:times.defaultDuration,turnId,sourceTurnId,createdAt:stamp()})
     const row=get('calendarEvent',stored.id)!
     const details={calendarEventId:row.id,operationId,turnId,sourceTurnId}
     event('calendar.created','已添加本地日历日程。',details)
@@ -233,6 +257,18 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   }
   function answerCalendar(q:any,raw:string,turnId:string,choice?:any){
     const {plan,field,sourceTurnId}=q.payload
+    if(field==='conflict'){
+      const decision=String(choice?.value||choice?.label||raw)
+      if(/^(?:仍然|还是|继续|照常|保持|确认|添加|加上|keep)$/i.test(decision.trim())){
+        rememberChoice(q,choice||{id:'custom',label:raw},raw,turnId,!choice)
+        return calendar(plan,turnId,sourceTurnId,{allowConflict:true})
+      }
+      if(/^(?:取消|算了|不要|不要添加|不添加|放弃|不加|不加入|cancel)$/i.test(decision.trim())){
+        rememberChoice(q,choice||{id:'custom',label:raw},raw,turnId,!choice)
+        return say('已取消，这个日程没有加入日历。',{turnId})
+      }
+      return say(q.text,{turnId,questionId:q.id})
+    }
     const next=calendarAnswer(plan,field,choice?.value||raw,now())
     if(!next)return say(q.text,{turnId,questionId:q.id})
     rememberChoice(q,choice||{id:'custom',label:raw},raw,turnId,!choice)

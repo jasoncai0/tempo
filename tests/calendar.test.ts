@@ -87,8 +87,8 @@ test('an outstanding calendar title leaves independent mail commands, focus and 
 test('a supplied day period survives the missing-clock question and an invalid explicit duration never receives the default',async t=>{
   const h=setup(t);await h.say('明天下午安排一个产品评审');assert.equal(h.state().questions[0]?.kind,'calendar')
   await h.say('三点');assert.equal(h.state().calendarEvents[0]?.startAt,'2026-12-12T07:00:00.000Z')
-  await h.say('帮我把明天下午三点的讨论加到日历，时长-30分钟');assert.equal(h.state().calendarEvents.length,1);assert.equal(h.state().questions[0]?.kind,'calendar')
-  await h.say('持续1.5小时');assert.equal(h.state().calendarEvents[1]?.endAt,'2026-12-12T08:30:00.000Z')
+  await h.say('帮我把明天下午四点的讨论加到日历，时长-30分钟');assert.equal(h.state().calendarEvents.length,1);assert.equal(h.state().questions[0]?.kind,'calendar')
+  await h.say('持续1.5小时');assert.equal(h.state().calendarEvents[1]?.endAt,'2026-12-12T09:30:00.000Z')
 })
 
 test('calendar-first and time-first commands preserve the requested meeting title',async t=>{

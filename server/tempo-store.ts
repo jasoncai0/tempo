@@ -2,6 +2,7 @@ import type {DatabaseSync} from 'node:sqlite'
 import {createHash, randomUUID} from 'node:crypto'
 import {openVectorStore, type VectorSourceType, type VectorStore} from './vector-store.ts'
 import {DOCUMENT_MAX_BYTES, documentFormat, documentMime, extractDocumentText} from './document-text.ts'
+import type {CalendarGuardEvent} from './calendar.ts'
 
 export const TASK_KINDS = ['general', 'calendar_event'] as const
 export type TaskKind = typeof TASK_KINDS[number]
@@ -329,12 +330,31 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
     return tasks
   }
 
+  function engineCalendarEvents(startAt?: string, endAt?: string): CalendarGuardEvent[] {
+    const table = db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type='table' AND name='viki_records'").get() as any
+    if (!table) return []
+    const lower = startAt ? Date.parse(startAt) : -Infinity
+    const upper = endAt ? Date.parse(endAt) : Infinity
+    const rows = db.prepare("SELECT id,data FROM viki_records WHERE kind='calendarEvent'").all() as any[]
+    const events: CalendarGuardEvent[] = []
+    for (const row of rows) {
+      try {
+        const value = JSON.parse(row.data as string)
+        const start = Date.parse(value.startAt), end = Date.parse(value.endAt)
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start >= upper || end <= lower) continue
+        events.push({id: value.id ?? row.id, title: value.title ?? '', description: value.description ?? '', startAt: value.startAt, endAt: value.endAt})
+      } catch {}
+    }
+    return events
+  }
+
   function validateCalendar(input: any, current?: CalendarFields) {
     const startAt = iso(input.startAt ?? current?.startAt, '开始时间')
     const endAt = iso(input.endAt ?? current?.endAt, '结束时间')
     if (Date.parse(startAt) >= Date.parse(endAt)) fail('开始时间必须早于结束时间')
     const span = Date.parse(endAt) - Date.parse(startAt)
     if (span > 366 * 86400000) fail('单个日程不能超过一年')
+    if (input.startAt !== undefined && Date.parse(startAt) < now()) fail('开始时间已经过去，请选择未来的时间')
     const timeZone = text(input.timeZone ?? current?.timeZone ?? 'Asia/Shanghai', 64, '时区', true)
     const location = text(input.location ?? current?.location ?? '', 300, '地点')
     const allDay = input.allDay === undefined ? Boolean(current?.allDay) : input.allDay === true
@@ -347,7 +367,17 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
       WHERE t.kind='calendar_event' AND t.deleted_at IS NULL AND t.status!='cancelled'
       AND c.start_at < ? AND c.end_at > ? AND (? IS NULL OR t.id != ?)
       ORDER BY c.start_at LIMIT 20`).all(endAt, startAt, excludeId ?? null, excludeId ?? null) as any[]
-    return hydrateMany(rows)
+    const tempo = hydrateMany(rows).map(task=>task.calendar ? {id:task.id,title:task.title,description:task.description,startAt:task.calendar.startAt,endAt:task.calendar.endAt,source:'tempo'} : null).filter(Boolean)
+    const engine = engineCalendarEvents(startAt, endAt).filter(event=>event.id !== excludeId).map(event=>({...event, source:'engine'}))
+    return [...tempo, ...engine].sort((a:any,b:any)=>a.startAt.localeCompare(b.startAt)).slice(0,20)
+  }
+
+  const normalizeTitle = (title: string) => String(title || '').trim().replace(/\s+/g, ' ').toLowerCase()
+
+  function duplicateRow(startAt: string, endAt: string, title: string, excludeId?: string) {
+    const clean = normalizeTitle(title)
+    return conflictRows(startAt, endAt, excludeId).find((event: any) =>
+      normalizeTitle(event.title) === clean && Date.parse(event.startAt) === Date.parse(startAt) && Date.parse(event.endAt) === Date.parse(endAt))
   }
 
   function freeSlots(startMs: number, endMs: number, durationMinutes: number, workStart: number, workEnd: number) {
@@ -355,9 +385,11 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
     if (endMs - startMs > 31 * 86400000) fail('可用时段查询不能超过 31 天')
     const duration = durationMinutes * 60000
     const slots: Array<{startAt: string; endAt: string}> = []
-    const events = db.prepare(`SELECT c.start_at, c.end_at FROM tasks t JOIN task_calendar_events c ON c.task_id=t.id
+    const events: any[] = db.prepare(`SELECT c.start_at, c.end_at FROM tasks t JOIN task_calendar_events c ON c.task_id=t.id
       WHERE t.kind='calendar_event' AND t.deleted_at IS NULL AND t.status!='cancelled'
       AND c.start_at < ? AND c.end_at > ? ORDER BY c.start_at`).all(new Date(endMs).toISOString(), new Date(startMs).toISOString()) as any[]
+    events.push(...engineCalendarEvents().map(event=>({start_at:event.startAt,end_at:event.endAt})))
+    events.sort((a,b)=>a.start_at.localeCompare(b.start_at))
     let day = localDayStart(startMs)
     while (day < endMs && slots.length < 20) {
       const dayStart = Math.max(day + workStart * 3600000, startMs)
@@ -403,9 +435,11 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
       message: text(item?.message ?? '', 500, '提醒内容')
     }))
     return tx(() => {
-      if (calendar && !allowConflict) {
+      if (calendar) {
         const conflicts = conflictRows(calendar.startAt, calendar.endAt)
-        if (conflicts.length) {
+        const duplicate = duplicateRow(calendar.startAt, calendar.endAt, title)
+        if (duplicate) throw Object.assign(new Error('已有相同日程，未重复添加'), {status: 409, conflicts: [duplicate], duplicate: true})
+        if (!allowConflict && conflicts.length) {
           const suggestions = freeSlots(Date.parse(calendar.startAt) - 86400000, Date.parse(calendar.endAt) + 86400000, Math.max(15, Math.round((Date.parse(calendar.endAt) - Date.parse(calendar.startAt)) / 60000)), 8, 22)
           throw Object.assign(new Error('这个时间与已有日程冲突'), {status: 409, conflicts, suggestions})
         }
@@ -436,15 +470,17 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
     } else if (input.startAt !== undefined || input.endAt !== undefined) {
       if (kind !== 'calendar_event') fail('只有日程任务才有开始和结束时间')
     }
+    const title = input.title === undefined ? row.title : text(input.title, 160, '任务标题', true)
     return tx(() => {
-      if (calendar && !allowConflict) {
+      if (calendar) {
         const conflicts = conflictRows(calendar.startAt, calendar.endAt, id)
-        if (conflicts.length) {
+        const duplicate = duplicateRow(calendar.startAt, calendar.endAt, title, id)
+        if (duplicate) throw Object.assign(new Error('已有相同日程，未重复添加'), {status: 409, conflicts: [duplicate], duplicate: true})
+        if (!allowConflict && conflicts.length) {
           const suggestions = freeSlots(Date.parse(calendar.startAt) - 86400000, Date.parse(calendar.endAt) + 86400000, Math.max(15, Math.round((Date.parse(calendar.endAt) - Date.parse(calendar.startAt)) / 60000)), 8, 22)
           throw Object.assign(new Error('这个时间与已有日程冲突'), {status: 409, conflicts, suggestions})
         }
       }
-      const title = input.title === undefined ? row.title : text(input.title, 160, '任务标题', true)
       const description = input.description === undefined ? row.description : text(input.description, 10000, '任务描述')
       const status = input.status === undefined ? row.status : statusValue(input.status)
       const priority = input.priority === undefined ? Number(row.priority) : priorityValue(input.priority)

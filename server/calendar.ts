@@ -11,6 +11,13 @@ const durations=new RegExp('(?:(?:持续|时长|用时|历时|共|开)\\s*(?:是
 type Clock={minute:number;ambiguous:boolean}
 type Field='date'|'time'|'period'|'end'|'title'|'zone'
 export type CalendarPlan={action:'add'|'query';title?:string;description?:string;date?:string;start?:Clock;end?:Clock;duration?:number;period?:string;startChoices?:string[];foreignZone?:boolean}
+export type CalendarGuardEvent={id?:string;title:string;description?:string;startAt:string;endAt:string}
+export type CalendarGuardResult=
+  |{status:'ok';startAt:string;endAt:string}
+  |{status:'invalid';reason:string}
+  |{status:'past';startAt:string;endAt:string}
+  |{status:'duplicate';event:CalendarGuardEvent;startAt:string;endAt:string}
+  |{status:'conflict';conflicts:CalendarGuardEvent[];startAt:string;endAt:string}
 function numeric(raw:string){
   if(/^[-−]?\d+(?:\.\d+)?$/.test(raw))return Number(raw.replace('−','-'))
   const digits='零一二三四五六七八九';let result=0,part=0
@@ -189,6 +196,7 @@ export function calendarQuestion(plan:CalendarPlan,now:number){
 export function calendarAnswer(plan:CalendarPlan,field:Field,input:string,now:number){
   const text=input.trim().replace(/[。！!]+$/,'').trim(),next={...plan}
   if(!text||nonAction.test(text)||/^(?:取消|跳过|不回答|不要|别|不是|不能|不用|先不|暂不|不必|有哪些待确认|读一下|你好|谢谢|请帮我|给.+写|发出去|确认发送|发送邮件)/.test(text))return
+  if(field==='conflict'&&/^(?:仍然|还是|继续|照常|保持|确认|添加|加上|取消|算了|不要|不添加|放弃|不加|不加入)/.test(text))return next
   if(field==='period'&&/^(上午|早上|下午|晚上)的?$/.test(text)&&next.start){next.start={minute:next.start.minute%720+(/下午|晚上/.test(text)?720:0),ambiguous:false};return next}
   if(field==='zone')delete next.foreignZone
   const parsed=temporal(text,now,next,field)
@@ -201,6 +209,24 @@ export function calendarAnswer(plan:CalendarPlan,field:Field,input:string,now:nu
 export function eventTimes(plan:CalendarPlan){
   const midnight=Date.parse(plan.date+'T00:00:00+08:00')
   return {startAt:new Date(midnight+plan.start!.minute*60000).toISOString(),endAt:new Date(midnight+endMinute(plan)*60000).toISOString(),timeZone:zone,defaultDuration:!plan.end&&plan.duration===undefined}
+}
+const guardTitle=(title:string)=>String(title||'').trim().replace(/\s+/g,' ').toLowerCase()
+export function calendarGuard(plan:CalendarPlan,nowMs:number,events:CalendarGuardEvent[],options:{allowConflict?:boolean}={}):CalendarGuardResult{
+  const {startAt,endAt}=eventTimes(plan)
+  const start=Date.parse(startAt),end=Date.parse(endAt)
+  if(!Number.isFinite(start)||!Number.isFinite(end))return {status:'invalid',reason:'日期或时间无效'}
+  if(end<=start)return {status:'invalid',reason:'结束时间必须晚于开始时间'}
+  if(end-start>86400000)return {status:'invalid',reason:'单个会议不能超过 24 小时'}
+  if(start<nowMs)return {status:'past',startAt,endAt}
+  const overlapping=events.filter(event=>{
+    const from=Date.parse(event.startAt),to=Date.parse(event.endAt)
+    return Number.isFinite(from)&&Number.isFinite(to)&&from<end&&to>start
+  })
+  const title=guardTitle(plan.title||'')
+  const duplicate=overlapping.find(event=>guardTitle(event.title)===title&&Date.parse(event.startAt)===start&&Date.parse(event.endAt)===end)
+  if(duplicate)return {status:'duplicate',event:duplicate,startAt,endAt}
+  if(options.allowConflict||!overlapping.length)return {status:'ok',startAt,endAt}
+  return {status:'conflict',conflicts:overlapping,startAt,endAt}
 }
 export function calendarTimeRange(row:{startAt:string;endAt:string}){
   const start=new Date(row.startAt),end=new Date(row.endAt)

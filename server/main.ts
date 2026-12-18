@@ -71,8 +71,8 @@ export async function startDemo({systemHotkey=false}={}){
       : resolveWorkspaceDirectory();
     const workspaceFiles = createWorkspaceFiles(workspaceDirectory);
     let syncWorkspace = () => {};
-    const engine = createEngine({db, decide, llm:tracedProviders.llm, emit:() => {publish(); syncWorkspace();}, delayMs, trace:tracer});
     const tempo = openTempoStore(db, {vectorDimension: tracedProviders.embedding.dimension});
+    const engine = createEngine({db, decide, llm:tracedProviders.llm, emit:() => {publish(); syncWorkspace();}, delayMs, trace:tracer, calendarEvents: (startAt, endAt) => tempo.calendar.conflicts(startAt, endAt)});
     const indexer = createTempoIndexer(tempo, tracedProviders.embedding);
     const tempoService = createTempoService({store:tempo,embedder:tracedProviders.embedding,indexer,llm:tracedProviders.llm,trace:tracer});
     const scheduler = tempoService.scheduler({
