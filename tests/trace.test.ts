@@ -198,3 +198,31 @@ test('engine turns and HTTP trace endpoints expose the recorded call tree', asyn
   const missing=await fetch(base+'/api/traces/not-found')
   assert.equal(missing.status,404)
 })
+
+test('trace store merges roots that share a turn and prefers the user turn root', async () => {
+  const db=new DatabaseSync(':memory:')
+  const store=openTraceStore(db)
+  const user=store.startTrace('用户轮次 · 合并显示',{text:'合并'}, {turnId:'turn-merge'})
+  const step=store.startTrace('任务步骤 · 旧根',{step:1}, {turnId:'turn-merge'})
+  const tool=store.startSpan({traceId:step,parentId:step,name:'工具 read_source',kind:'tool',input:{}})
+  store.finishSpan(tool,{output:{ok:true}})
+  store.finishSpan(step,{output:{done:true}})
+  store.finishSpan(user,{output:{reply:'ok'}})
+
+  const [summary]=store.listTraces()
+  assert.equal(summary.id,user)
+  assert.equal(summary.spanCount,3)
+  assert.equal(store.findRootByTurn('turn-merge')?.id,user)
+
+  const detail=store.getTrace(user)
+  assert.ok(detail)
+  assert.equal(detail.trace.id,user)
+  const staleRoot=detail.spans.find(span=>span.name==='任务步骤 · 旧根')
+  assert.ok(staleRoot)
+  assert.equal(staleRoot.parentId,user)
+  assert.ok(detail.spans.some(span=>span.parentId===staleRoot.id))
+
+  const byStep=store.getTrace(step)
+  assert.equal(byStep?.trace.id,user)
+  assert.equal(byStep?.spans.length,3)
+})

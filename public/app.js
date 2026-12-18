@@ -1240,6 +1240,55 @@ function traceDetailPane(span) {
     field('元数据',span.metadata)
   )
 }
+const TRACE_LOOP_KINDS=new Set(['generation','tool','step'])
+function traceTurnLoop(detail) {
+  const spans=detail?.spans || []
+  const root=spans.find(span=>!span.parentId)
+  if(!root) return null
+  const children=spans.filter(span=>span.parentId===root.id && TRACE_LOOP_KINDS.has(span.kind))
+  if(!children.length) return null
+  const start=Math.min(...[Date.parse(root.startedAt),...children.map(span=>Date.parse(span.startedAt))].filter(Number.isFinite))
+  const running=root.status==='running' || children.some(span=>span.status==='running')
+  const endCandidates=[Date.parse(root.endedAt),...children.map(span=>span.endedAt?Date.parse(span.endedAt):NaN)].filter(Number.isFinite)
+  const ended=running?null:(endCandidates.length?Math.max(...endCandidates):null)
+  const status=root.status==='error' || children.some(span=>span.status==='error')?'error':running?'running':'ok'
+  const metadata=root.metadata && typeof root.metadata==='object' && !Array.isArray(root.metadata)?root.metadata:{}
+  return {
+    id:'loop:'+root.id,traceId:root.traceId,parentId:root.id,name:'ReAct Loop',kind:'loop',status,
+    startedAt:Number.isFinite(start)?new Date(start).toISOString():root.startedAt,
+    endedAt:ended!==null?new Date(ended).toISOString():null,
+    durationMs:ended!==null && Number.isFinite(start)?Math.max(0,ended-start):null,
+    input:root.input,
+    output:{turn:root.output,steps:children.map(child=>({
+      name:child.name,kind:child.kind,status:child.status,durationMs:child.durationMs,input:child.input,output:child.output,error:child.error
+    }))},
+    error:children.find(child=>child.status==='error')?.error || null,
+    metadata:{...metadata,reactLoop:true,childCount:children.length,
+      stepCount:children.filter(child=>child.kind==='step').length,
+      generationCount:children.filter(child=>child.kind==='generation').length,
+      toolCount:children.filter(child=>child.kind==='tool').length},
+    sequence:root.sequence
+  }
+}
+function traceChildrenByParent(detail,root,loop) {
+  const childrenByParent=new Map()
+  for(const span of detail.spans){
+    const parent=span.parentId || ''
+    if(!childrenByParent.has(parent))childrenByParent.set(parent,[])
+    childrenByParent.get(parent).push(span)
+  }
+  if(loop){
+    const direct=childrenByParent.get(root.id) || []
+    const loopChildren=direct.filter(span=>TRACE_LOOP_KINDS.has(span.kind))
+    const rest=direct.filter(span=>!TRACE_LOOP_KINDS.has(span.kind))
+    const first=direct.findIndex(span=>TRACE_LOOP_KINDS.has(span.kind))
+    const ordered=[...rest]
+    ordered.splice(Math.max(0,Math.min(first,ordered.length)),0,loop)
+    childrenByParent.set(root.id,ordered)
+    childrenByParent.set(loop.id,loopChildren)
+  }
+  return childrenByParent
+}
 function traceTreeNode(span, childrenByParent, depth) {
   const children=childrenByParent.get(span.id) || []
   const row=element('div','trace-node-row'+(span.id===traceSelectedSpan?' selected':'')+(span.status==='error'?' error':''))
@@ -1265,7 +1314,8 @@ function traceTreeNode(span, childrenByParent, depth) {
   label.setAttribute('aria-label',`${span.name}，${traceStatusLabel(span.status)}`)
   label.onclick=()=>{ traceSelectedSpan=span.id; rerenderTracePanel() }
   row.append(toggle,label)
-  const node=element('div','trace-node',row)
+  const node=element('div','trace-node'+(span.kind==='loop'?' loop':''),row)
+  node.dataset.kind=span.kind
   if(children.length && traceExpanded.has(span.id))
     for(const child of children) node.append(traceTreeNode(child,childrenByParent,depth+1))
   return node
@@ -1288,15 +1338,13 @@ function tracePanelView() {
   const right=element('section','trace-right')
   const detail=traceList.detail
   if(detail){
-    const childrenByParent=new Map()
-    for(const span of detail.spans){
-      const parent=span.parentId || ''
-      if(!childrenByParent.has(parent))childrenByParent.set(parent,[])
-      childrenByParent.get(parent).push(span)
-    }
     const root=detail.spans.find(span=>!span.parentId) || detail.spans[0]
+    const loop=traceTurnLoop(detail)
+    const childrenByParent=traceChildrenByParent(detail,root,loop)
     if(root) left.append(traceTreeNode(root,childrenByParent,0))
-    const selected=detail.spans.find(span=>span.id===traceSelectedSpan) || detail.trace
+    const selected=detail.spans.find(span=>span.id===traceSelectedSpan)
+      || (loop && loop.id===traceSelectedSpan ? loop : null)
+      || loop || detail.trace
     right.append(traceDetailPane(selected),eventSection)
     return element('div','trace-panel',left,right)
   }
@@ -1332,11 +1380,14 @@ async function refreshTraces(selectId) {
     traceList.error=''
     traceList.loaded=true
     if(!detail){traceSelectedSpan=null;traceExpanded=new Set()}
-    else if(previousId!==detail.trace.id){
-      traceSelectedSpan=detail.trace.id
-      traceExpanded=new Set(detail.spans.map(span=>span.id))
-    } else if(!detail.spans.some(span=>span.id===traceSelectedSpan)){
-      traceSelectedSpan=detail.trace.id
+    else {
+      const loop=traceTurnLoop(detail)
+      if(previousId!==detail.trace.id){
+        traceSelectedSpan=loop?.id || detail.trace.id
+        traceExpanded=new Set([...detail.spans.map(span=>span.id),...(loop?[loop.id]:[])])
+      } else if(!detail.spans.some(span=>span.id===traceSelectedSpan) && loop?.id!==traceSelectedSpan){
+        traceSelectedSpan=loop?.id || detail.trace.id
+      }
     }
   } catch(error) {
     if(seq!==traceFetchSeq)return

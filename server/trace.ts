@@ -111,13 +111,47 @@ export function openTraceStore(db: DatabaseSync, options: StoreOptions = {}) {
   const selectSpan = db.prepare('SELECT * FROM viki_trace_spans WHERE id=?')
   const selectTrace = db.prepare('SELECT * FROM viki_trace_spans WHERE trace_id=? ORDER BY seq')
   const selectRootByTurn = db.prepare(`SELECT id,trace_id FROM viki_trace_spans
-    WHERE parent_id IS NULL AND json_extract(metadata,'$.turnId')=? ORDER BY seq DESC LIMIT 1`)
-  const selectRoots = db.prepare(`SELECT id,name,kind,status,started_at,ended_at,duration_ms,metadata
-    FROM viki_trace_spans WHERE parent_id IS NULL ORDER BY seq DESC LIMIT ?`)
+    WHERE parent_id IS NULL AND json_extract(metadata,'$.turnId')=?
+    ORDER BY CASE WHEN name LIKE '用户轮次%' THEN 0 ELSE 1 END, seq DESC LIMIT 1`)
+  const selectRoots = db.prepare(`SELECT id,trace_id,name,kind,status,started_at,ended_at,duration_ms,metadata
+    FROM viki_trace_spans WHERE parent_id IS NULL ORDER BY seq DESC`)
+  const selectRootsByTurn = db.prepare(`SELECT id,trace_id,name,kind,status,started_at,ended_at,duration_ms,metadata
+    FROM viki_trace_spans WHERE parent_id IS NULL AND json_extract(metadata,'$.turnId')=? ORDER BY seq`)
+  const selectSpansForTraces = db.prepare(`SELECT * FROM viki_trace_spans
+    WHERE trace_id IN (SELECT value FROM json_each(?)) ORDER BY seq`)
   const countForTraces = db.prepare(`SELECT trace_id, COUNT(*) AS count FROM viki_trace_spans
     WHERE trace_id IN (SELECT value FROM json_each(?)) GROUP BY trace_id`)
   const removeTrace = db.prepare('DELETE FROM viki_trace_spans WHERE trace_id=?')
-  const selectAllRootIds = db.prepare('SELECT id FROM viki_trace_spans WHERE parent_id IS NULL ORDER BY seq DESC')
+
+  function turnIdFromMetadata(value: unknown): string {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
+    const turnId = (value as { turnId?: unknown }).turnId
+    return typeof turnId === 'string' ? turnId : ''
+  }
+
+  function groupRoots(rows: any[]): any[][] {
+    const groups = new Map<string, any[]>()
+    const result: any[][] = []
+    for (const row of rows) {
+      const turnId = turnIdFromMetadata(unpackField(row.metadata))
+      if (!turnId) {
+        result.push([row])
+        continue
+      }
+      const group = groups.get(turnId)
+      if (group) group.push(row)
+      else {
+        const next = [row]
+        groups.set(turnId, next)
+        result.push(next)
+      }
+    }
+    return result
+  }
+
+  function userRoot(rows: any[]): any {
+    return rows.find(row => String(row.name || '').startsWith('用户轮次')) || rows[0]
+  }
 
   const changed = () => {
     try { onChange() } catch { /* observers must not break tracing */ }
@@ -153,8 +187,10 @@ export function openTraceStore(db: DatabaseSync, options: StoreOptions = {}) {
 
   function prune() {
     if (!Number.isFinite(maxTraces) || maxTraces < 1) return
-    const roots = selectAllRootIds.all() as Array<{ id: string }>
-    for (const root of roots.slice(maxTraces)) removeTrace.run(root.id)
+    const roots = selectRoots.all() as any[]
+    for (const group of groupRoots(roots).slice(maxTraces)) {
+      for (const root of group) removeTrace.run(root.trace_id)
+    }
   }
 
   function startTrace(name: string, input?: unknown, metadata?: unknown, kind = 'trace'): string {
@@ -181,28 +217,45 @@ export function openTraceStore(db: DatabaseSync, options: StoreOptions = {}) {
 
   function listTraces(options: { limit?: number } = {}): TraceSummary[] {
     const limit = Math.max(1, Math.min(100, Number(options.limit) || 50))
-    const rows = selectRoots.all(limit) as any[]
-    if (!rows.length) return []
-    const ids = rows.map(row => row.id)
+    const roots = selectRoots.all() as any[]
+    if (!roots.length) return []
+    const groups = groupRoots(roots).slice(0, limit)
+    const traceIds = groups.flatMap(group => group.map(row => row.trace_id))
     const counts = new Map<string, number>()
-    for (const row of countForTraces.all(JSON.stringify(ids)) as any[]) {
+    for (const row of countForTraces.all(JSON.stringify(traceIds)) as any[]) {
       counts.set(row.trace_id, Number(row.count))
     }
-    return rows.map(row => ({
-      id: row.id,
-      name: row.name,
-      kind: row.kind,
-      status: row.status,
-      startedAt: row.started_at,
-      endedAt: row.ended_at,
-      durationMs: row.duration_ms,
-      metadata: unpackField(row.metadata),
-      spanCount: counts.get(row.id) ?? 0,
-    }))
+    return groups.map(group => {
+      const row = userRoot(group)
+      return {
+        id: row.id,
+        name: row.name,
+        kind: row.kind,
+        status: row.status,
+        startedAt: row.started_at,
+        endedAt: row.ended_at,
+        durationMs: row.duration_ms,
+        metadata: unpackField(row.metadata),
+        spanCount: group.reduce((total, item) => total + (counts.get(item.trace_id) ?? 0), 0),
+      }
+    })
   }
 
   function getTrace(traceId: string) {
-    const spans = (selectTrace.all(traceId) as any[]).map(spanFromRow)
+    const selected = selectSpan.get(traceId) as any
+    if (!selected) return undefined
+    const selectedRoot = selected.parent_id === null
+      ? selected
+      : (selectTrace.all(selected.trace_id) as any[]).find(row => row.parent_id === null) || selected
+    const turnId = selectedRoot.parent_id === null ? turnIdFromMetadata(unpackField(selectedRoot.metadata)) : ''
+    const roots = turnId ? selectRootsByTurn.all(turnId) as any[] : [selectedRoot]
+    if (!roots.length) return undefined
+    const root = userRoot(roots)
+    const traceIds = roots.map(row => row.trace_id)
+    const spans = (selectSpansForTraces.all(JSON.stringify(traceIds)) as any[]).map(spanFromRow)
+    for (const span of spans) {
+      if (span.parentId === null && span.id !== root.id) span.parentId = root.id
+    }
     if (!spans.length) return undefined
     return { trace: spans.find(span => span.parentId === null) || spans[0], spans }
   }
