@@ -721,3 +721,64 @@ test('a duplicate while the revision is queued acknowledges work in progress',as
   assert.match(h.state().messages.at(-1).text,/正在|尚在|处理中/)
   assert.equal((await h.until(s=>s.tasks[0].status==='draft')).tasks[0].body,'周五见面。')
 })
+
+test('intent recognition runs as an agent loop and uses live task tools', async t => {
+  const calls: Array<{messages: any[]; options: any}> = []
+  const llm: any = {
+    capability: 'llm', id: 'fake', model: 'fake-model', available: true,
+    async chat(messages: any[], options: any) {
+      calls.push({messages: structuredClone(messages), options})
+      if (calls.length === 1) {
+        return {content: '', model: 'fake-model', toolCalls: [
+          {id: 'call-1', function: {name: 'list_tasks', arguments: '{}'}}
+        ]}
+      }
+      return {content: '', model: 'fake-model', toolCalls: [
+        {id: 'call-2', function: {name: 'submit_intent', arguments: JSON.stringify({
+          intent: 'new', recipient: 'Maya', subject: '合作方同步', requirement: '替我跟合作方同步本周状况，写一份周报，请使用示例项目资料'
+        })}}
+      ]}
+    }
+  }
+  const h = setup(t, {
+    llm,
+    decide: async ({kind, input}: any) => {
+      if (kind === 'route') throw new Error('意图识别应由 Agent Loop 完成')
+      if (kind === 'step') return {action: input.allowed[0], sourceId: input.availableSourceIds[0]}
+      if (kind === 'compose') return {body: 'Maya，你好！\n' + input.evidence.join('') + '\n合作事项供你参考。'}
+      throw new Error('unexpected decision')
+    }
+  })
+  await h.say('替我跟合作方同步本周状况，写一份周报，请使用示例项目资料')
+  const state = await h.until(s => s.tasks[0]?.status === 'draft')
+  assert.equal(calls.length, 2)
+  assert.ok(calls[0].options.tools.some((tool: any) => tool.function.name === 'submit_intent'))
+  assert.ok(calls[0].options.tools.some((tool: any) => tool.function.name === 'list_tasks'))
+  assert.match(calls[0].messages[0].content, /工具调用模式/)
+  const toolMessage = calls[1].messages.find((m: any) => m.role === 'tool')
+  assert.equal(toolMessage.tool_call_id, 'call-1')
+  assert.match(toolMessage.content, /"ok":true/)
+  assert.equal(state.tasks[0].subject, '合作方同步')
+  assert.equal(state.tasks[0].recipient, 'Maya')
+})
+
+test('intent agent can submit a calendar route and the engine uses the local parser', async t => {
+  const llm: any = {
+    capability: 'llm', id: 'fake', model: 'fake-model', available: true,
+    async chat() {
+      return {content: '', model: 'fake-model', toolCalls: [
+        {id: 'call-calendar', function: {name: 'submit_intent', arguments: JSON.stringify({intent: 'calendar'})}}
+      ]}
+    }
+  }
+  const h = setup(t, {
+    llm,
+    now: () => Date.parse('2026-12-18T10:00:00+08:00'),
+    decide: async () => { throw new Error('日程路由不应落入旧的 decide 路径') }
+  })
+  await h.say('安排明天下午三点的项目评审')
+  const state = await h.until(s => s.calendarEvents.some((event: any) => event.title === '项目评审'))
+  const event = state.calendarEvents.find((item: any) => item.title === '项目评审')
+  assert.equal(event.startAt, '2026-12-19T07:00:00.000Z')
+  assert.equal(event.endAt, '2026-12-19T07:30:00.000Z')
+})

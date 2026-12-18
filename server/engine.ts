@@ -13,9 +13,11 @@ import {draftContent, explicitAddition, explicitBodyReplacement, isContentAnswer
 import {openDraftDocuments,draftPresentation,readDraftRequest,draftDescription,matchDraftChoices} from './draft-presentation.ts'
 import {calendarRequest,calendarQuestion,calendarAnswer,eventTimes,calendarTimeRange,type CalendarPlan} from './calendar.ts'
 import {createTracer,openTraceStore,type Tracer} from './trace.ts'
+import type {LlmProvider} from './tempo-providers.ts'
+import {runIntentAgent} from './intent-agent.ts'
 
 type Decision = (request:{kind:string;instructions:string;input:any})=>Promise<any>
-type Options = {db:DatabaseSync;decide?:Decision;emit?:()=>void;delayMs?:number;now?:()=>number;contextBudget?:number;approvalTtlMs?:number;trace?:Tracer}
+type Options = {db:DatabaseSync;decide?:Decision;emit?:()=>void;delayMs?:number;now?:()=>number;contextBudget?:number;approvalTtlMs?:number;trace?:Tracer;llm?:LlmProvider}
 function problem(message:string,status=409) {
   return Object.assign(new Error(message),{status,statusCode:status})
 }
@@ -29,7 +31,7 @@ const sending=(s:string)=>s==='submitting'||s==='verifying'
 const day=(d:Date)=>d.toLocaleDateString('sv-SE')
 const statuses:Record<string,string>={queued:'排队中',working:'正在整理资料',draft:'草稿就绪',awaiting_approval:'等待确认发送',awaiting_clarification:'等待澄清',submitting:'正在向模拟邮箱提交',verifying:'正在核实模拟邮箱的回执',sent:'已在模拟邮箱取得发送回执',failed:'发送或整理失败',cancelled:'已取消'}
 
-export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,contextBudget=4800,approvalTtlMs=300000,trace}:Options) {
+export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,contextBudget=4800,approvalTtlMs=300000,trace,llm}:Options) {
   trace ||= createTracer(openTraceStore(db,{now}))
   let sendContextId=uid('send-context'),deliveryGate=()=>true,inputGeneration=0
   const pageSendContexts=new Map<string,string>()
@@ -881,9 +883,10 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       if(original?.intent==='stop'||original?.intent==='cancel') return original
     }
     const fast=bindEditSource(quickRoute(raw,pendingQuestions().length>0),raw)
-    // In a whole-body edit only the instruction prefix selects an operation.
-    // Classifiers and the model must never interpret the new body as a command.
+    // Whole-body edits and explicit stop/cancel/choice commands are safety and
+    // state-machine controls. They must not depend on the semantic model.
     if(fast?.replaceBody)return fast
+    if(fast && ['stop','cancel','avoidMemory','choose'].includes(fast.intent)) return fast
     if(isTransferAction(raw) && message.answerMode!=='custom')return {intent:'chat',reply:'我可以帮你撰写邮件。当前可用工具无法操作账户转账。'}
     if(message.answerMode!=='custom' && !/(?:邮件|邮箱)/.test(raw) && /(?:帮我|替我|请|想让你|麻烦)?(?:向.{1,24}|给.{1,24})?(?:写|起草|拟|发送|发|代发|群发)(?:一?[个条封份]?)?(?:手机)?短信/.test(raw)) {
       const content=draftContent(raw)
@@ -893,8 +896,6 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     }
     const read=readDraftRequest(raw)
     if(read)return {intent:'readDraft',query:read}
-    const calendarPlan=calendarRequest(raw,now())
-    if(calendarPlan)return {intent:'calendar',plan:calendarPlan}
     const instruction=sendInstruction(raw)
     if(instruction && !message.questionId && (instruction.kind!=='send'||permission().enabled))return {intent:'authorizeSend',instruction}
     const previous=precedingMessage.get(message.id)
@@ -904,8 +905,6 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     if(clarifying)return clarifying
     const card=cardRoute(message)
     if(card)return card
-    const compoundEdit=decide && fast?.intent==='edit' && /[,，；;、]|同时|并且|顺便/.test(raw)
-    if(fast && !compoundEdit) return fast
     const plan=departurePlan(raw,()=>{
       const previous=previousUser.get(message.id)
       return previous && JSON.parse(previous.data as string).departurePlan
@@ -914,7 +913,36 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     const lookup=raw.match(/^(?:请|帮我)?(?:看看|看下|查看|查一下|打开|找一下)\s*([^，。！？?]{1,40})(?:[。！？?])?$/)?.[1]?.trim()
     if(lookup && tasks().some(t=>t.subject.includes(lookup))) return {intent:'focus',target:lookup}
     const pending=pendingQuestions(), questionId=message.questionId||message.replyTo
-    if(!decide) return fallbackRoute(raw)
+
+    // Semantic intent recognition is itself an Agent Loop: the model may inspect
+    // live task/calendar/memory state through tools, then commits one route.
+    if(llm?.available) {
+      try {
+        const proposed=await runIntentAgent({llm, now:now(), trace, context:{
+          text:raw, questionId, uncertainties:message.uncertainties, focusTaskId:meta().focusTaskId, ambiguousIds:meta().ambiguousIds,
+          tasks:tasks().map(t=>({id:t.id,recipient:t.recipient,subject:t.subject,status:t.status,revision:t.revision})),
+          history:all('history').map(t=>({id:t.id,recipient:t.recipient,subject:t.subject,createdAt:t.createdAt})),
+          questions:pending.map(q=>({id:q.id,text:q.text,choices:q.choices})),
+          contacts, memories:memories().map(m=>({id:m.id,kind:m.kind,text:m.text})),
+          calendarEvents:all('calendarEvent').map(e=>({id:e.id,title:e.title,startAt:e.startAt,endAt:e.endAt})),
+          historyContext:historyContext(),
+        }})
+        const route=validatedRoute(proposed)
+        if(route?.intent==='choose') return fallbackRoute(raw)
+        if(route?.intent==='calendar') {
+          const calendarPlan=calendarRequest(raw,now())
+          if(calendarPlan) return {...route,plan:calendarPlan}
+          return {intent:'clarify',reply:'请补充要查询或添加的日期或时间。'}
+        }
+        if(route) return route
+      } catch { if(!closed) tx(()=>event('model.unavailable','语义服务暂不可用，本轮采用示例规则。',{turnId:message.id})) }
+    }
+
+    const calendarPlan=calendarRequest(raw,now())
+    if(calendarPlan)return {intent:'calendar',plan:calendarPlan}
+    const compoundEdit=decide && fast?.intent==='edit' && /[,，；;、]|同时|并且|顺便/.test(raw)
+    if(!llm && fast && !compoundEdit) return fast
+    if(!decide) return fast||fallbackRoute(raw)
     try {
       const proposed=await decide({kind:'route',instructions:routePrompt,input:{text:raw,questionId,uncertainties:message.uncertainties,focusTaskId:meta().focusTaskId,ambiguousIds:meta().ambiguousIds,tasks:tasks().map(t=>({id:t.id,recipient:t.recipient,subject:t.subject,status:t.status,revision:t.revision})),history:all('history').map(t=>({id:t.id,recipient:t.recipient,subject:t.subject,createdAt:t.createdAt})),questions:pending.map(q=>({id:q.id,text:q.text,choices:q.choices})),contacts,...historyContext()}})
       const route=validatedRoute(proposed)
@@ -926,6 +954,10 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
         return {...route,...explicit,...(fast.recipient?{target:fast.target}:{})}
       }
       if(route?.intent==='choose')return fallbackRoute(raw)
+      if(route?.intent==='calendar') {
+        const plan=calendarRequest(raw,now())
+        if(plan) return {...route,plan}
+      }
       if(route)return route
     } catch { if(!closed) tx(()=>event('model.unavailable','语义服务暂不可用，本轮采用示例规则。',{turnId:message.id})) }
     return fast||fallbackRoute(raw)

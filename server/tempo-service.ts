@@ -2,6 +2,7 @@ import type {TempoIndexer} from './tempo-indexer.ts'
 import type {EmbeddingProvider, LlmMessage, LlmProvider, LlmTool} from './tempo-providers.ts'
 import type {CalendarEventInput, CalendarEventReminder, DocumentRecord, Task, TempoStore, TaskReminder} from './tempo-store.ts'
 import type {Tracer} from './trace.ts'
+import {runAgentLoop} from './agent-loop.ts'
 
 type SearchType = 'all' | 'tasks' | 'documents'
 type TaskHit = {task: Task; score: number; snippet: string}
@@ -32,14 +33,6 @@ function shanghaiNow(ms: number) {
     hour: '2-digit', minute: '2-digit', weekday: 'long'
   }).format(new Date(ms))
 }
-function parseJsonArgs(value: string): any {
-  if (!value?.trim()) return {}
-  try { return JSON.parse(value) } catch { searchFail('工具参数不是有效 JSON', 500) }
-}
-function toolResult(value: any) {
-  return JSON.stringify(value)
-}
-
 export const TEMPO_TOOLS: LlmTool[] = [
   {
     type: 'function', function: {
@@ -468,39 +461,19 @@ export function createTempoService(options: {
         .slice(-20).map(item => ({role: item.role, content: item.content})),
       {role: 'user', content: message}
     ]
-    const trace: Array<{name: string; ok: boolean; arguments: any}> = []
-    let reply = ''
-    for (let round = 0; round < 6; round++) {
-      const result = await llm.chat(messages, {tools: TEMPO_TOOLS})
-      const calls = result.toolCalls.map((call, index) => ({
-        ...call, type: 'function' as const,
-        id: call.id || `call-${round}-${index}`,
-        function: {name: call.function?.name || '', arguments: call.function?.arguments || '{}'}
-      }))
-      if (!calls.length) {
-        reply = result.content.trim()
-        break
-      }
-      messages.push({role: 'assistant', content: result.content || null, tool_calls: calls})
-      for (const call of calls) {
-        let args: any
-        let outcome: any
-        try {
-          args = parseJsonArgs(call.function.arguments)
-          const executeTool = () => runTool(call.function.name, args)
-          outcome = tracer
-            ? await tracer.runSpan(`工具 ${call.function.name}`, 'tool', {name: call.function.name, arguments: args}, executeTool, {metadata: {round}})
-            : await executeTool()
-        } catch (error: any) {
-          args = {}
-          outcome = {ok: false, error: error?.message || '工具参数无效'}
-        }
-        trace.push({name: call.function.name, ok: Boolean(outcome.ok), arguments: args})
-        messages.push({role: 'tool', tool_call_id: call.id, name: call.function.name, content: toolResult(outcome)})
-      }
-    }
-    if (!reply) reply = '工具调用次数达到上限。请把问题拆小一些，或直接告诉我你要处理的任务。'
-    return {reply, toolCalls: trace, usedTools: trace.length, available: true}
+    const result = await runAgentLoop({
+      llm,
+      messages,
+      tools: TEMPO_TOOLS,
+      maxRounds: 6,
+      trace: tracer,
+      execute: (name, args) => runTool(name, args),
+    })
+    const reply = result.stoppedByLimit
+      ? '工具调用次数达到上限。请把问题拆小一些，或直接告诉我你要处理的任务。'
+      : result.content
+    return {reply: reply || '助手没有返回内容，请再试一次。', toolCalls: result.toolCalls, usedTools: result.toolCalls.length, available: true}
+
   }
 
   return {
