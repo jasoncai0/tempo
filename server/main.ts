@@ -15,6 +15,7 @@ import {createProviderRegistry} from './tempo-providers.ts';
 import {createTempoIndexer} from './tempo-indexer.ts';
 import {createTempoService} from './tempo-service.ts';
 import {createTempoHttp} from './tempo-api.ts';
+import {createProjectFiles} from './project-files.ts';
 import {execFile} from 'node:child_process';
 
 function desktopNotifier(){
@@ -61,7 +62,8 @@ export async function startDemo({systemHotkey=false}={}){
       notify: desktopNotifier(),
       intervalMs: integer(process.env.TEMPO_SCHEDULER_MS, 15000, 1000, 3600000)
     });
-    const tempoHttp = createTempoHttp(tempoService, providers, {scheduler});
+    const projectFiles = createProjectFiles(process.env.TEMPO_PROJECT_DIR || fileURLToPath(new URL('../', import.meta.url)));
+    const tempoHttp = createTempoHttp(tempoService, providers, {scheduler, projectFiles});
     const http = createDemoHttp({
       engine, inbox, tempo:tempoHttp, server,
       handleVoice:(req,res,path)=>handleVoice(req,res,path,{providers}),
@@ -85,7 +87,7 @@ export async function startDemo({systemHotkey=false}={}){
       engine.close();
       db.close();
     }
-    return {...http, db, engine, tempo, tempoService, providers, scheduler, stop};
+    return {...http, db, engine, tempo, tempoService, providers, scheduler, projectFiles, stop};
   } catch(error) {
     opened?.close();
     server.close();

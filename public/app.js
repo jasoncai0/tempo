@@ -4,7 +4,7 @@ import { createVoice } from './voice.js'
 import { approvalAvailability, createReplyCursor, createSpeechPlayer, createVoiceSubmitter, isDraftSpeech, playDraftSpeech } from './ui-state.js'
 import {
   element, icon, button, canConfirmDraft, emptyView, messageRow, taskRow, approvalCard, questionCard,
-  historyRow, mailEntry, memoryEntry, traceRow, calendarView
+  historyRow, projectFileRow, mailEntry, memoryEntry, traceRow, calendarView
 } from './ui-view.js'
 
 const $ = id => document.getElementById(id)
@@ -33,6 +33,9 @@ let guardReady = false
 let voiceMode = 'auto'
 let panel = null
 let tempo = {tasks:[],documents:[],reminders:[],notifications:[],providers:[],serverTime:null}
+let historyFiles = {loaded:false,root:'',items:[],truncated:false}
+let historyFile = null
+let historyError = ''
 let tempoSearch = null
 let tempoEditing = null
 let editingMemory = null
@@ -416,10 +419,7 @@ function applyState(fresh) {
       void refresh().catch(()=>{})
     },Math.max(0,expires-Date.now()+5))
   }
-  if (changed('history',state.history)) {
-    $('history-panel').hidden=!state.history.length
-    $('history-list').replaceChildren(...[...state.history].reverse().map(item=>historyRow(item,()=>openPanel('history',item.id))))
-  }
+  renderHistorySidebar()
   $('mail-count').textContent=String(state.sent.length)
   $('mail-count').hidden=!state.sent.length
   draftView.update(state)
@@ -475,6 +475,46 @@ async function refreshTempo(render=true,quiet=false){
   } catch(error) {
     if(!quiet)notice(error.message)
   }
+}
+function renderHistorySidebar(){
+  const panelNode=$('history-panel')
+  const list=$('history-list')
+  const root=$('history-root')
+  const hasData=historyFiles.loaded || Boolean(historyError)
+  panelNode.hidden=!hasData
+  if(!hasData)return
+  root.textContent=historyFiles.root ? '本地工程目录 · '+historyFiles.root : ''
+  if(historyError){
+    list.replaceChildren(element('p','meta',historyError))
+    return
+  }
+  const visible=historyFiles.items.slice(0,10)
+  const rows=visible.map(item=>projectFileRow(item,()=>void openHistoryFile(item.path)))
+  if(historyFiles.items.length>visible.length) rows.push(button('查看全部工程文件','plain-button small',()=>openPanel('history')))
+  else if(historyFiles.items.length) rows.push(button('在窗口中查看','plain-button small',()=>openPanel('history')))
+  if(!rows.length) rows.push(element('p','meta','没有可展示的工程文件。'))
+  list.replaceChildren(...rows)
+}
+async function refreshHistoryFiles(){
+  try {
+    const data=await tempoRequest('/api/tempo/project-files')
+    historyFiles={loaded:true,root:data.root || '',items:Array.isArray(data.items)?data.items:[],truncated:data.truncated===true}
+    historyError=''
+  } catch(error) {
+    historyFiles={loaded:true,root:'',items:[],truncated:false}
+    historyError=error.message
+  }
+  renderHistorySidebar()
+  if(panel?.kind==='history'){rendered.delete('panel');renderPanel()}
+}
+async function openHistoryFile(path){
+  try {
+    historyFile=await tempoRequest('/api/tempo/project-files/content?path='+encodeURIComponent(path))
+    panel={kind:'history'}
+    rendered.delete('panel')
+    renderPanel()
+    if(!dialog.open)dialog.showModal()
+  } catch(error){showTempoError(error)}
 }
 function showTempoError(error){
   const suggestions=error?.data?.suggestions
@@ -1144,6 +1184,7 @@ function openPanel(kind,id) {
   editingMemory=null
   confirmingForget=null
   if(kind==='calendar'){tempoEditing=null;tempoSearch=null}
+  if(kind==='history'){historyFile=null;void refreshHistoryFiles()}
   renderPanel()
   if (!dialog.open) dialog.showModal()
   if(kind==='calendar'||kind==='providers')void refreshTempo(true,false)
@@ -1152,8 +1193,9 @@ function renderPanel() {
   if (!panel) return
   const {kind,id}=panel
   const content=$('dialog-content')
-  const source={mail:state.sent,calendar:state.calendarEvents,memory:state.memories,trace:state.trace,history:state.history}[kind]
-  if (!changed('panel',[kind,id,source,kind==='mail' && state.sendPermission,kind==='trace' && state.mockNextFailure,kind==='calendar' && [tempo,tempoSearch,tempoEditing],editingMemory,confirmingForget])) return
+  const source=kind==='history' ? historyFiles : {mail:state.sent,calendar:state.calendarEvents,memory:state.memories,trace:state.trace}[kind]
+  const historyToken=kind==='history' ? [historyError,historyFile?.file?.path,historyFile?.file?.modifiedAt] : null
+  if (!changed('panel',[kind,id,source,historyToken,kind==='mail' && state.sendPermission,kind==='trace' && state.mockNextFailure,kind==='calendar' && [tempo,tempoSearch,tempoEditing],editingMemory,confirmingForget])) return
   if (kind==='memory' && editingMemory && content.querySelector('[data-editing]')?.dataset.editing===editingMemory) return
   $('dialog-title').textContent=panelInfo[kind][0]
   $('dialog-icon').replaceChildren(icon(panelInfo[kind][1]))
@@ -1171,8 +1213,29 @@ function renderPanel() {
   } else if (kind==='providers') {
     content.replaceChildren(tempoProviderPanel())
   } else if (kind==='history') {
-    const target=source.find(item=>item.id===id)
-    content.replaceChildren(target ? mailEntry(target,true) : emptyView('草稿已更新','请关闭后重新打开。'))
+    const refresh=button('刷新目录','secondary small',()=>{historyFile=null;void refreshHistoryFiles()})
+    if (historyFile) {
+      const file=historyFile.file
+      const info=[file.path,tempoDateTime(file.modifiedAt),file.size>=1024 ? Math.ceil(file.size/1024)+' KB' : file.size+' B'].filter(Boolean).join(' · ')
+      const preview=historyFile.text!==null
+        ? element('pre','file-preview',historyFile.text)
+        : element('p','meta',historyFile.message || '这个文件没有可预览的文本。')
+      content.replaceChildren(
+        element('div','action-row',button('返回工程文件','secondary small',()=>{historyFile=null;rendered.delete('panel');renderPanel()}),refresh),
+        element('h3','',file.name),
+        element('p','meta',info),
+        ...(historyFile.truncated ? [element('p','meta','文件较大，这里只显示前面的内容。')] : []),
+        preview
+      )
+    } else {
+      const rows=source.items.map(item=>projectFileRow(item,()=>void openHistoryFile(item.path)))
+      content.replaceChildren(
+        element('div','action-row',refresh,element('span','meta',source.root ? '真实读取本地工程目录' : '') ),
+        ...(historyError ? [element('p','meta',historyError)] : rows),
+        ...(source.truncated ? [element('p','meta','工程文件较多，仅显示前 1000 个。')] : []),
+        ...(!source.items.length && !historyError ? [emptyView('没有工程文件','当前工程目录没有可展示的文本或文档文件。')] : [])
+      )
+    }
   } else if (kind==='trace') {
     const armed=state.mockNextFailure===true
     const fail=button(armed ? '取消模拟失败' : '模拟下次发送失败','secondary small',async()=>{
@@ -1229,6 +1292,7 @@ dialog.addEventListener('click',e=>{
 })
 void refresh().catch(err=>notice(err.message))
 void refreshTempo(false,true)
+void refreshHistoryFiles()
 setInterval(()=>{
   const active=document.activeElement
   const editing=dialog.open && active && dialog.contains(active) && ['INPUT','TEXTAREA','SELECT'].includes(active.tagName)

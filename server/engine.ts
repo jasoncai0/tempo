@@ -59,17 +59,13 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   const freeze=(t:any)=>({taskId:t.id,revision:t.revision,recipient:t.recipient,recipientEmail:t.recipientEmail,subject:t.subject,body:t.body})
   function seed() {
     if (get('meta','global')) return
-    const yesterday=new Date(now())
-    yesterday.setDate(yesterday.getDate()-1)
-    const createdAt=yesterday.toISOString()
-    const history={id:'example-leo',recipient:'Leo',recipientEmail:'leo@example.test',subject:'Atlas 周报',body:'Leo，你好！\n\n翻译审校可能推迟两天。\n\n谢谢！',revision:1,status:'draft',createdAt,updatedAt:createdAt,example:true}
     save('meta',{id:'global',focusTaskId:null,ambiguousIds:[],watermark:0})
-    save('history',history)
-    save('version',{...history,id:history.id+'@1',taskId:history.id})
-    const choice={id:history.id,label:taskLabel(history),revision:1}
-    save('question',{id:'example-question',kind:'source',text:'昨天讨论的是哪一封？',choices:[choice],status:'answered',createdAt,example:true})
-    save('memory',{id:'example-answer',kind:'clarification',scope:'example-question',text:'示例问答：昨天选择了 Leo · Atlas 周报 v1。',questionId:'example-question',choices:[choice],originalAnswer:'第一封',selectedId:history.id,selectedRevision:1,confirmed:true,active:true,revision:1,createdAt,updatedAt:createdAt,example:true})
-    event('session.created','已建立全局对话，载入示例资料。')
+  }
+  function purgeMockHistory() {
+    // Earlier builds seeded a demo history row and its question/memory/version.
+    // Remove those records from existing databases as well as new ones.
+    db.exec("DELETE FROM viki_records WHERE json_extract(data,'$.example')=1 AND kind IN ('history','version','question','memory')")
+    db.exec("DELETE FROM viki_events WHERE json_extract(data,'$.type')='session.created' AND json_extract(data,'$.text')='已建立全局对话，载入示例资料。'")
   }
   function focus(id:string|null,ids:string[]=[],turnId?:string) {
     const order=(turnId && get('message',turnId)?.arrivalSequence) || store.sequence()+1
@@ -1411,6 +1407,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     db.exec('BEGIN IMMEDIATE')
     try{seed();db.exec('COMMIT')}catch(error){db.exec('ROLLBACK');throw error}
   }
+  purgeMockHistory()
   // Earlier versions attached Atlas to every draft. Preserve the old revision
   // for audit, and require an actual source before any unverified draft can send.
   const unverified=tasks().filter(t=>!t.contentSource && activeStatus(t.status))

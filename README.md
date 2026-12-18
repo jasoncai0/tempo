@@ -9,7 +9,8 @@
 - 任务的主动提醒、站内通知、延后和取消；任务和日程使用同一套广义任务模型；
 - 语言模型、Embedding、语音识别、语音合成支持可插拔供应商；
 - 工作台“供应商”面板显示当前配置和能力状态，并可直接打开火山语音 Key、方舟 Key 申请页面；
-- 保留原有语音、邮件起草、发送确认、模拟邮箱、记忆、执行记录和评测能力。
+- 保留原有语音、邮件起草、发送确认、模拟邮箱、记忆、执行记录和评测能力；
+- “历史草稿”面板不再展示内置的示例草稿，而是读取本地工程目录里的真实文本、Markdown、Word 和 PDF 文件，支持列表、刷新和内容预览。
 
 设计与验收说明见[时伴扩展设计](docs/superpowers/specs/2026-12-18-shiban-extension-design.md)。
 
@@ -38,6 +39,7 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 - **全局对话**：原有文字与语音对话，继续支持邮件任务、日程查询和确认发送。
 - **日历**：新任务和日程的统一入口，支持创建、编辑、完成、删除；顶部可搜索任务、日程和文档；下方显示提醒通知和知识库。
 - **供应商**：查看语言模型、向量、语音识别、语音合成的供应商、模型和不可用原因；页面提供火山语音和方舟的 Key 申请按钮。
+- **历史草稿**：侧栏显示本地工程目录中的真实文件，点击后在工作窗口预览；默认目录为仓库根目录，可用 `TEMPO_PROJECT_DIR` 指定其他工程目录。
 - **模拟邮箱、记忆、执行记录、评测后台**：保留原有能力。
 
 语音入口默认按供应商配置开启；没有语音密钥时仍可正常使用文字、任务、日程和文档。
@@ -81,6 +83,8 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 
 业务数据默认在 `data/viki.sqlite`。任务和日程使用 `tasks`、`calendar_events`、`reminders`、`notifications`、`documents`、`document_chunks`、`chunks`、`vec_chunks` 等表；`vec_chunks` 由 `sqlite-vec` 管理。索引写入由持久化任务队列驱动，重启后会继续处理未完成的索引。
 
+历史草稿直接读取本地工程文件，不写入数据库。默认读取仓库根目录；`TEMPO_PROJECT_DIR` 可指定另一个工程目录。读取时会跳过 `.git`、`node_modules`、`data`、构建产物、`.env`（保留 `.env.example`）、SQLite 数据库和符号链接；文本/文档文件可预览，二进制文件只显示信息。旧版本写入数据库的带 `example` 标记的演示草稿、记忆和示例事件会在启动时清理。
+
 当前工作台使用 `/api/tempo/`：
 
 - `GET /state`、`GET /search`、`POST /suggest`、`POST /assistant`
@@ -90,6 +94,7 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 - `GET /notifications`、`POST /notifications/:id/read`、`POST /scheduler/tick`
 - `GET|POST /documents`、`GET|DELETE /documents/:id`
 - `POST /voice/transcribe`、`POST /voice/speech`
+- `GET /project-files`、`GET /project-files/content?path=...`（本地工程文件列表与预览）
 
 调度器默认每 15 秒检查到期提醒，`TEMPO_SCHEDULER_MS` 可调整。设置 `TEMPO_MACOS_NOTIFICATIONS=1` 后会尝试发送 macOS 桌面通知；站内通知始终写入数据库。
 

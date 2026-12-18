@@ -178,18 +178,37 @@ test('B10 / B15 / B16: global chat preserves focus; explicit current style, summ
 })
 
 test('B11: source version is read-only; missing source facts never revise the target', async t=>{
-  const h=setup(t)
+  let now=Date.now()-86400000
+  const h=setup(t,{now:()=>now})
+  const source=await h.draft('Leo','项目周报')
+  now+=86400000
   const original=await h.draft()
-  const source=h.state().history[0]
+  assert.equal(h.state().history.length,0)
   await h.say('把昨天给 Leo 那封里的延期风险也加进去')
-  const revised=(await h.until(s=>s.tasks[0].revision===2 && s.tasks[0].status==='draft')).tasks[0]
+  const revised=(await h.until(s=>s.tasks.find(t=>t.id===original.id).revision===2 && s.tasks.find(t=>t.id===original.id).status==='draft')).tasks.find(t=>t.id===original.id)
   assert.match(revised.body,/翻译审校可能推迟两天/)
   assert.ok(revised.sourceRefs.some(r=>r.id===source.id && r.revision===source.revision))
-  assert.deepEqual(h.state().history[0],source)
+  assert.deepEqual(h.state().tasks.find(t=>t.id===source.id),source)
   await h.say('把昨天给 Leo 那封里的预算金额也加进去')
-  assert.equal(h.state().tasks[0].revision,revised.revision)
+  assert.equal(h.state().tasks.find(t=>t.id===original.id).revision,revised.revision)
   assert.match(h.state().messages.at(-1).text,/找不到|没有/)
   assert.equal(original.id,revised.id)
+})
+
+test('legacy mock history and memory are removed from an existing database', t=>{
+  const db=new DatabaseSync(':memory:')
+  const initial=createEngine({db,delayMs:2})
+  initial.close()
+  const put=db.prepare('INSERT OR REPLACE INTO viki_records(kind,id,data) VALUES(?,?,?)')
+  put.run('history','example-leo',JSON.stringify({id:'example-leo',example:1,recipient:'Leo',subject:'Atlas 周报',body:'旧演示数据',createdAt:new Date().toISOString()}))
+  put.run('memory','example-qa',JSON.stringify({id:'example-qa',example:1,kind:'clarification',text:'示例问答：选了 Atlas 周报',createdAt:new Date().toISOString()}))
+  db.prepare('INSERT INTO viki_events(data) VALUES(?)').run(JSON.stringify({type:'session.created',text:'已建立全局对话，载入示例资料。',createdAt:new Date().toISOString()}))
+  const engine=createEngine({db,delayMs:2})
+  t.after(()=>{engine.close();db.close()})
+  const state=engine.snapshot()
+  assert.equal(state.history.length,0)
+  assert.ok(!state.memories.some((item:any)=>item.example))
+  assert.ok(!state.trace.some((item:any)=>item.type==='session.created'))
 })
 
 test('B11: multiple historic sources ask only for source; changing focus during question keeps intended target', async t=>{

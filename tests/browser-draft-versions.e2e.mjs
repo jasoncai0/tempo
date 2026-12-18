@@ -46,14 +46,30 @@ try {
     assert.ok(response.ok(),await response.text())
   }
   const state=()=>app.engine.snapshot()
+  function setTaskDate(taskId, iso) {
+    const rows=app.db.prepare("SELECT id,data FROM viki_records WHERE kind='task'").all()
+    for (const row of rows) {
+      if (row.id!==taskId) continue
+      const data=JSON.parse(row.data)
+      data.createdAt=iso
+      app.db.prepare("UPDATE viki_records SET data=? WHERE kind='task' AND id=?").run(JSON.stringify(data),taskId)
+      return
+    }
+    throw new Error('task not found: '+taskId)
+  }
   const chat=page.locator('#chat-feed')
   const modal=page.locator('#tool-dialog')
   const body=modal.locator('.mail-body')
+  await say('另外给 Leo 写一封进展邮件，请使用示例项目资料')
+  await chat.locator('a[href$="/versions/1"]').first().waitFor()
+  const leo=state().tasks.find(task=>task.recipient==='Leo')
+  assert.ok(leo)
+  setTaskDate(leo.id,new Date(Date.now()-86400000).toISOString())
   await say('给 Maya 写一封邀请邮件，正文写：邀请你周五参加评审。')
-  const first=chat.locator('a[href$="/versions/1"]').first()
+  const id=state().tasks.find(task=>task.recipient==='Maya').id
+  const first=chat.locator('a[href$="/drafts/'+encodeURIComponent(id)+'/versions/1"]').first()
   await first.waitFor()
   const firstHref=await first.getAttribute('href')
-  const id=state().tasks.find(task=>task.recipient==='Maya').id
   const v1=state().tasks.find(task=>task.id===id).body
   await say('把昨天给 Leo 那封里的延期风险也加进去')
   const second=chat.locator('a[href$="/versions/2"]').first()
@@ -61,9 +77,6 @@ try {
   const secondHref=await second.getAttribute('href')
   const v2=state().tasks.find(task=>task.id===id).body
   assert.notEqual(v1,v2)
-  await say('另外给 Leo 写一封进展邮件，请使用示例项目资料')
-  await chat.locator('a[href$="/versions/1"]').nth(1).waitFor()
-  assert.notEqual(state().focusTaskId,id)
   const before=state()
   await first.focus()
   await page.keyboard.press('Enter')
@@ -103,12 +116,13 @@ try {
   await page.getByRole('dialog',{name:'发送确认',exact:true}).waitFor()
   const pending=state().approvals
   assert.equal(pending.length,1)
+  const focusBeforeOpen=state().focusTaskId
   await first.click()
   await body.getByText(v1,{exact:true}).waitFor()
   await page.keyboard.press('Escape')
   await modal.waitFor({state:'hidden'})
   assert.deepEqual(state().approvals,pending)
-  assert.equal(state().focusTaskId,before.focusTaskId)
+  assert.equal(state().focusTaskId,focusBeforeOpen)
   assert.deepEqual(state().sent,before.sent)
   const release=Promise.withResolvers(),started=Promise.withResolvers()
   const oldPattern='**/api/drafts/'+encodeURIComponent(id)+'/versions/1'

@@ -192,6 +192,15 @@ export function historyRow(item, open) {
     element('span','meta',item.recipient || '待补充',' · ',dateLabel(item.createdAt),' · v',String(item.revision))),icon('right'))
   return row
 }
+export function projectFileRow(file, open) {
+  const row = button('','history-row',open)
+  const size = file.size>=1024*1024 ? (file.size/1024/1024).toFixed(1)+' MB'
+    : file.size>=1024 ? Math.ceil(file.size/1024)+' KB' : file.size+' B'
+  const location = file.path===file.name ? '工程根目录' : file.path
+  row.append(element('span','history-summary',element('strong','',file.name),
+    element('span','meta',location,' · ',size,' · ',dateLabel(file.modifiedAt))),icon('right'))
+  return row
+}
 const calendarDay=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'long',day:'numeric'})
 const calendarClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
 export function calendarView(events) {

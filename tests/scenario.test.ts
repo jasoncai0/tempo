@@ -12,7 +12,7 @@ async function scenario(t:any, live=false){
   const db=new DatabaseSync(':memory:');
   const inbox=createInbox(db);
   let publish=()=>{};
-  const engine=createEngine({db,emit:()=>publish(),decide:live?createDecisionModel():undefined,delayMs:live?350:18});
+  const engine=createEngine({db,emit:()=>publish(),decide:live?createDecisionModel():undefined,delayMs:live?350:120});
   const api=createDemoHttp({engine,inbox,handleVoice:async()=>false});
   publish=api.publish;
   await new Promise<void>(resolve=>api.server.listen(0,'127.0.0.1',resolve));

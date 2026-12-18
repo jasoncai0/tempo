@@ -120,6 +120,8 @@ textarea { width:100%; resize:vertical; color:var(--ink); }
 .history-row { padding:12px 6px; border-top:1px solid #edf0e9; }
 .history-row:hover { background: var(--wash); }
 .history-row svg { width:15px; height:15px; color:var(--muted); }
+.history-root { padding:0 18px 10px; overflow-wrap:anywhere; }
+.file-preview { margin:10px 0 0; padding:12px; border:1px solid #e4eadf; border-radius:10px; background:#f7f9f5; color:#34443b; max-height:50vh; overflow:auto; font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
 .history-summary,.list-summary>span { display:grid; gap:5px; min-width:0; }
 .history-summary strong,.list-summary strong { font-size:14px; font-weight:600; overflow-wrap:anywhere; }
 .meta { color:var(--muted); font-size:12px; line-height:1.6; overflow-wrap:anywhere; }

@@ -19,6 +19,7 @@ try {
   const card = name => page.getByRole('dialog', {name, exact:true});
   const reply = page.locator('#chat-feed .message:not(.user) .message-text');
   const clickPanel = kind => page.locator('[data-panel="' + kind + '"]').click();
+  const openHistory = () => page.locator('#history-list').getByRole('button', {name:/在窗口中查看|查看全部工程文件/}).first().click();
   const closePanel = () => button('关闭窗口').click();
   const online = () => page.locator('#service-status').getByText('工作台在线').waitFor();
   const row = (name, subject) => page.locator('#task-list .task-item')
@@ -36,21 +37,29 @@ try {
     if (!await body.isVisible()) await summary.click();
     return body.innerText();
   }
-  async function oldDraft() {
-    await page.locator('#history-list').getByRole('button', {name:/Atlas 周报.*Leo/}).click();
-    const source = card('历史草稿').locator('.entry-card');
-    const result = {text:await source.innerText(), id:await source.locator('details').getAttribute('data-item')};
-    await closePanel();
-    return result;
+  function setTaskDate(taskId, iso) {
+    const rows = app.db.prepare("SELECT id,data FROM viki_records WHERE kind='task'").all();
+    for (const row of rows) {
+      if (row.id !== taskId) continue;
+      const data = JSON.parse(row.data);
+      data.createdAt = iso;
+      app.db.prepare("UPDATE viki_records SET data=? WHERE kind='task' AND id=?").run(JSON.stringify(data), taskId);
+      return;
+    }
+    throw new Error('task not found: ' + taskId);
   }
   const progress = '项目进展邮件', invite = '项目邀请';
   const maya = row('Maya', invite), leo = row('Leo', progress);
   const risk = '翻译审校可能推迟两天。';
   await page.goto('http://127.0.0.1:' + app.server.address().port);
   await online();
-  const originalHistory = await oldDraft();
-  assert.ok(originalHistory.id);
-  assert.ok(originalHistory.text.includes(risk));
+  await page.locator('#history-root').getByText('本地工程目录').waitFor();
+  assert.equal(await page.locator('#history-list').getByText('Atlas 周报').count(),0);
+  await openHistory();
+  await card('历史草稿').locator('.history-row').filter({hasText:'package.json'}).click();
+  const projectPreview = await card('历史草稿').locator('.file-preview').innerText();
+  assert.match(projectPreview, /"name": "tempo"/);
+  await closePanel();
   await say('给 Maya 写一封邀请邮件，正文写：邀请你周五参加评审。');
   await maya.getByText('草稿就绪').waitFor();
   const originalMaya = await bodyOf(maya);
@@ -60,6 +69,9 @@ try {
   await say('另外给 Leo 写一封进展邮件，请使用示例项目资料');
   await leo.getByText('草稿就绪').waitFor();
   const originalLeo = await bodyOf(leo);
+  const leoId = await leo.locator('.mail-body').locator('..').getAttribute('data-item');
+  assert.ok(leoId);
+  setTaskDate(leoId, new Date(Date.now()-86400000).toISOString());
   await say('Maya 和 Leo 的邮件都准备好了吗？');
   await say('发出去');
   const question = card('待澄清的问题'), approval = card('发送确认');
@@ -105,7 +117,6 @@ try {
   assert.ok(revised.includes('邀请'));
   await leo.getByText(/Leo · v1/).waitFor();
   assert.equal(await bodyOf(leo), originalLeo);
-  assert.deepEqual(await oldDraft(), originalHistory);
   await clickPanel('trace');
   const editEvent = card('执行记录').locator('.trace-item').filter({hasText:'task.edited'});
   await editEvent.getByText('查看关联记录').click();
@@ -113,7 +124,7 @@ try {
   assert.ok(editRefs.includes('taskId = ' + mayaId));
   const sourcesLine = editRefs.split('\n').find(line => line.startsWith('sourceRefs = '));
   assert.ok(sourcesLine);
-  assert.deepEqual(JSON.parse(sourcesLine.slice('sourceRefs = '.length)), [{id:originalHistory.id, revision:1}]);
+  assert.deepEqual(JSON.parse(sourcesLine.slice('sourceRefs = '.length)), [{id:leoId, revision:1}]);
   await closePanel();
 
   await say('上次我选了哪封？');
@@ -126,8 +137,12 @@ try {
   await closePanel();
   await page.reload();
   await online();
+  await openHistory();
+  await card('历史草稿').locator('.history-row').filter({hasText:'package.json'}).click();
+  assert.equal(await card('历史草稿').locator('.file-preview').innerText(), projectPreview);
+  await closePanel();
   await say('上次我选了哪封？');
-  assert.match(await reply.last().innerText(), /示例问答.*Atlas 周报/);
+  assert.match(await reply.last().innerText(), /目前没有可查的已确认选择/);
   assert.doesNotMatch(await reply.last().innerText(), /项目进展邮件/);
 
   await clickPanel('trace');
@@ -160,7 +175,7 @@ try {
   assert.equal(await mail.count(), 1);
   assert.match(await mail.innerText(), /leo@example\.test/);
   assert.deepEqual(errors, []);
-  console.log('浏览器通过：两封草稿消歧、独立审批、昨日来源只读、刷新续接、澄清记忆找回与遗忘、发送失败；已发箱仅有给 Leo 的一封。');
+  console.log('浏览器通过：本地工程文件历史面板、两封草稿消歧、独立审批、昨日来源只读、刷新续接、澄清记忆遗忘、发送失败；已发箱仅有给 Leo 的一封。');
 } finally {
   try { await browser?.close(); } finally { await app.stop(); }
 }

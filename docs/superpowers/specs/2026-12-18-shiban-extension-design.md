@@ -111,6 +111,16 @@ GitHub 不能把同一账号下的仓库再 fork 成另一个同账号仓库。�
 
 本轮实现保留了无 `providers` 参数的旧 OpenAI 代码路径，以兼容已有语音、校对和模型测试；生产入口 `server/main.ts` 始终传入供应商注册表。
 
+### 4.5 本地工程文件历史草稿（2026-12-18）
+
+历史草稿面板不再读取或展示内置示例（`example-leo` 等），改为真实读取本地工程目录：
+
+- 默认目录是仓库根目录，可用 `TEMPO_PROJECT_DIR` 指向其他工程目录；新接口为 `GET /api/tempo/project-files` 和 `GET /api/tempo/project-files/content?path=...`。
+- 侧栏显示最近修改的文件，窗口内显示全部文件列表和文本/文档预览；支持 Markdown、纯文本、代码配置、Word 和 PDF 文字层。
+- 扫描和读取会跳过 `.git`、`node_modules`、`data`、构建产物、`.env`（保留 `.env.example`）、SQLite 文件和符号链接；读取按工程根目录做路径穿越校验。
+- 旧数据库中的示例历史、版本、问题、记忆和示例事件在启动时清理。
+- 原有草稿引用逻辑仍保留 `tasks` 和旧 `history` 记录作为引用来源，但不依赖内置示例；浏览器测试使用真实的昨日草稿验证只读引用。
+
 ## 5. 总体架构
 
 ```mermaid
