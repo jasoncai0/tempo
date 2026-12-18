@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {randomUUID} from 'node:crypto'
 import {createEngine} from '../server/engine.ts'
+import {calendarPlanFromRoute} from '../server/calendar.ts'
 
 function setup(t:TestContext){
   const db=new DatabaseSync(':memory:'),now=()=>Date.parse('2026-12-10T17:00:00Z') // Friday in Shanghai
@@ -104,4 +105,17 @@ test('two alternative start times require selecting a start and a foreign timezo
   await h.say('帮我把明天纽约时间下午三点的跨国评审加到日历');assert.equal(h.state().calendarEvents.length,1)
   assert.match(h.state().questions[0].text,/上海/)
   await h.say('上海时间后天下午三点');assert.equal(h.state().calendarEvents.at(-1)?.startAt,'2026-12-13T07:00:00.000Z')
+})
+
+test('model calendar fields override the local parser title and preserve description',()=>{
+  const now=Date.parse('2026-12-18T21:00:00+08:00')
+  const plan=calendarPlanFromRoute({calendar:{
+    action:'add',title:'会议',description:'会议内容是测试提醒功能',
+    date:'2026-12-18',start:'22:00',end:'22:30'
+  }},'帮我安排一个今天晚上10:00的会议，会议内容是测试提醒功能。',now)
+  assert.equal(plan?.title,'会议')
+  assert.equal(plan?.description,'测试提醒功能')
+  assert.equal(plan?.start?.minute,22*60)
+  assert.equal(plan?.end?.minute,22*60+30)
+  assert.equal(plan?.date,'2026-12-18')
 })

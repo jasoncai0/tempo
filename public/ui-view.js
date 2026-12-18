@@ -221,7 +221,8 @@ export function calendarView(events) {
     const until=element('time','',(endDay===day ? '' : endDay+' ')+calendarClock.format(end))
     from.dateTime=event.startAt
     until.dateTime=event.endAt
-    list.append(element('li','',element('strong','',event.title),element('div','meta',from,' – ',until)))
+    list.append(element('li','',element('strong','',event.title),element('div','meta',from,' – ',until),
+      ...(event.description ? [element('div','meta',event.description)] : [])))
   }
   return view
 }

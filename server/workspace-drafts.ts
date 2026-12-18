@@ -90,6 +90,7 @@ function engineCalendarFile(event: EngineRecord) {
     `- 开始：${formatTime(event.startAt)}`,
     `- 结束：${formatTime(event.endAt)}`,
     `- 时区：${event.timeZone || 'Asia/Shanghai'}`,
+    ...(event.description ? [`- 内容：${event.description}`] : []),
     `- 创建时间：${formatTime(event.createdAt)}`,
     `- 记录编号：${event.id}`,
     ''

@@ -762,23 +762,59 @@ test('intent recognition runs as an agent loop and uses live task tools', async 
   assert.equal(state.tasks[0].recipient, 'Maya')
 })
 
-test('intent agent can submit a calendar route and the engine uses the local parser', async t => {
+test('intent agent submits model-extracted calendar title and content', async t => {
   const llm: any = {
     capability: 'llm', id: 'fake', model: 'fake-model', available: true,
     async chat() {
       return {content: '', model: 'fake-model', toolCalls: [
-        {id: 'call-calendar', function: {name: 'submit_intent', arguments: JSON.stringify({intent: 'calendar'})}}
+        {id: 'call-calendar', function: {name: 'submit_intent', arguments: JSON.stringify({
+          intent: 'calendar',
+          calendar: {
+            action: 'add', title: '会议', description: '测试提醒功能',
+            date: '2026-12-18', start: '22:00', end: '22:30'
+          }
+        })}}
       ]}
     }
   }
   const h = setup(t, {
     llm,
-    now: () => Date.parse('2026-12-18T10:00:00+08:00'),
+    now: () => Date.parse('2026-12-18T21:00:00+08:00'),
     decide: async () => { throw new Error('日程路由不应落入旧的 decide 路径') }
   })
-  await h.say('安排明天下午三点的项目评审')
-  const state = await h.until(s => s.calendarEvents.some((event: any) => event.title === '项目评审'))
-  const event = state.calendarEvents.find((item: any) => item.title === '项目评审')
-  assert.equal(event.startAt, '2026-12-19T07:00:00.000Z')
-  assert.equal(event.endAt, '2026-12-19T07:30:00.000Z')
+  await h.say('帮我安排一个今天晚上10:00的会议，会议内容是测试提醒功能。')
+  const state = await h.until(s => s.calendarEvents.some((event: any) => event.title === '会议'))
+  const event = state.calendarEvents.find((item: any) => item.title === '会议')
+  assert.equal(event.description, '测试提醒功能')
+  assert.equal(event.startAt, '2026-12-18T14:00:00.000Z')
+  assert.equal(event.endAt, '2026-12-18T14:30:00.000Z')
+  assert.match(state.messages.at(-1).text, /测试提醒功能/)
+})
+
+test('intent agent retries when a calendar intent omits calendar fields', async t => {
+  let calls = 0
+  const llm: any = {
+    capability: 'llm', id: 'fake', model: 'fake-model', available: true,
+    async chat() {
+      calls++
+      return {content: '', model: 'fake-model', toolCalls: [
+        calls === 1
+          ? {id: 'call-missing', function: {name: 'submit_intent', arguments: JSON.stringify({intent: 'calendar'})}}
+          : {id: 'call-fixed', function: {name: 'submit_intent', arguments: JSON.stringify({
+              intent: 'calendar',
+              calendar: {action: 'add', title: '会议', description: '测试提醒功能', date: '2026-12-18', start: '22:00'}
+            })}
+          }
+      ]}
+    }
+  }
+  const h = setup(t, {
+    llm,
+    now: () => Date.parse('2026-12-18T21:00:00+08:00'),
+    decide: async () => { throw new Error('日程路由不应落入旧的 decide 路径') }
+  })
+  await h.say('帮我安排一个今天晚上10:00的会议，会议内容是测试提醒功能。')
+  const state = await h.until(s => s.calendarEvents.some((event: any) => event.title === '会议'))
+  assert.equal(calls, 2)
+  assert.equal(state.calendarEvents[0].description, '测试提醒功能')
 })

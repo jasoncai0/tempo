@@ -14,7 +14,7 @@ function createScheduler(t: test.TestContext) {
   const store = openTempoStore(db, {now: () => clock, vectorDimension: 8})
   const service = createTempoService({store, embedder: {available: false} as any})
   const notified: any[] = []
-  let events: Array<{id: string; title: string; startAt: string; endAt: string}> = []
+  let events: Array<{id: string; title: string; description?: string; startAt: string; endAt: string}> = []
   const scheduler = service.scheduler({
     notify: async reminder => { notified.push(reminder) },
     intervalMs: 10000,
@@ -107,4 +107,18 @@ test('对话创建的会议通过 engine snapshot 接入同一个提醒调度器
   assert.equal(result.sent, 1)
   assert.equal(notified.length, 1)
   assert.match(notified[0].message, /项目评审/)
+})
+
+test('日程内容和标题一起进入提醒正文', async t => {
+  const fixture = createScheduler(t)
+  fixture.setEvents([{
+    id: 'cal-content', title: '会议', description: '测试提醒功能',
+    startAt: iso('2026-12-18T10:30:00+08:00'), endAt: iso('2026-12-18T11:00:00+08:00')
+  }])
+  fixture.setClock('2026-12-18T10:15:00+08:00')
+  const result = await fixture.scheduler.tick()
+  assert.equal(result.sent, 1)
+  assert.match(fixture.notified[0].message, /《会议》/)
+  assert.match(fixture.notified[0].message, /测试提醒功能/)
+  assert.match(fixture.store.reminders.notifications()[0].body, /测试提醒功能/)
 })

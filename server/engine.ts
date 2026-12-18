@@ -11,7 +11,7 @@ import {departurePlan, departureReply} from './departure-time.ts'
 import {deliveryInquiry, deliveryReport, refusalExplanation, claimsDeliveryFailure} from './delivery-status.ts'
 import {draftContent, explicitAddition, explicitBodyReplacement, isContentAnswer, isTransferAction} from './draft-content.ts'
 import {openDraftDocuments,draftPresentation,readDraftRequest,draftDescription,matchDraftChoices} from './draft-presentation.ts'
-import {calendarRequest,calendarQuestion,calendarAnswer,eventTimes,calendarTimeRange,type CalendarPlan} from './calendar.ts'
+import {calendarRequest,calendarPlanFromRoute,calendarQuestion,calendarAnswer,eventTimes,calendarTimeRange,type CalendarPlan} from './calendar.ts'
 import {createTracer,openTraceStore,type Tracer} from './trace.ts'
 import type {LlmProvider} from './tempo-providers.ts'
 import {runIntentAgent} from './intent-agent.ts'
@@ -221,15 +221,15 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     if(plan.action==='query'){
       const dayStart=Date.parse(plan.date+'T00:00:00+08:00')
       const rows=all('calendarEvent').filter(r=>Date.parse(r.startAt)<dayStart+86400000&&Date.parse(r.endAt)>dayStart).sort((a,b)=>a.startAt.localeCompare(b.startAt))
-      const text=rows.length?rows.map(r=>calendarTimeRange(r)+'《'+r.title+'》').join('；'):plan.date+' 没有已添加的日程。'
+      const text=rows.length?rows.map(r=>calendarTimeRange(r)+'《'+r.title+'》'+(r.description?'（'+r.description+'）':'')).join('；'):plan.date+' 没有已添加的日程。'
       return say(text,{turnId})
     }
     const operationId='calendar-'+sourceTurnId
-    const stored=save('calendarEvent',{id:operationId,operationId,title:plan.title,...eventTimes(plan),turnId,sourceTurnId,createdAt:stamp()})
+    const stored=save('calendarEvent',{id:operationId,operationId,title:plan.title,description:plan.description||'',...eventTimes(plan),turnId,sourceTurnId,createdAt:stamp()})
     const row=get('calendarEvent',stored.id)!
     const details={calendarEventId:row.id,operationId,turnId,sourceTurnId}
     event('calendar.created','已添加本地日历日程。',details)
-    return say('已添加到本地日历：《'+row.title+'》，'+calendarTimeRange(row)+'（上海时间）。'+(row.defaultDuration?'默认时长为 30 分钟。':''),details)
+    return say('已添加到本地日历：《'+row.title+'》'+(row.description?'（内容：'+row.description+'）':'')+'，'+calendarTimeRange(row)+'（上海时间）。'+(row.defaultDuration?'默认时长为 30 分钟。':''),details)
   }
   function answerCalendar(q:any,raw:string,turnId:string,choice?:any){
     const {plan,field,sourceTurnId}=q.payload
@@ -924,13 +924,13 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
           history:all('history').map(t=>({id:t.id,recipient:t.recipient,subject:t.subject,createdAt:t.createdAt})),
           questions:pending.map(q=>({id:q.id,text:q.text,choices:q.choices})),
           contacts, memories:memories().map(m=>({id:m.id,kind:m.kind,text:m.text})),
-          calendarEvents:all('calendarEvent').map(e=>({id:e.id,title:e.title,startAt:e.startAt,endAt:e.endAt})),
+          calendarEvents:all('calendarEvent').map(e=>({id:e.id,title:e.title,description:e.description,startAt:e.startAt,endAt:e.endAt})),
           historyContext:historyContext(),
         }})
         const route=validatedRoute(proposed)
         if(route?.intent==='choose') return fallbackRoute(raw)
         if(route?.intent==='calendar') {
-          const calendarPlan=calendarRequest(raw,now())
+          const calendarPlan=calendarPlanFromRoute(route,raw,now())
           if(calendarPlan) return {...route,plan:calendarPlan}
           return {intent:'clarify',reply:'请补充要查询或添加的日期或时间。'}
         }
@@ -955,7 +955,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       }
       if(route?.intent==='choose')return fallbackRoute(raw)
       if(route?.intent==='calendar') {
-        const plan=calendarRequest(raw,now())
+        const plan=calendarPlanFromRoute(route,raw,now())
         if(plan) return {...route,plan}
       }
       if(route)return route

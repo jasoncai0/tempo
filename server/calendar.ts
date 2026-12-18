@@ -10,7 +10,7 @@ const durations=new RegExp('(?:(?:持续|时长|用时|历时|共|开)\\s*(?:是
 
 type Clock={minute:number;ambiguous:boolean}
 type Field='date'|'time'|'period'|'end'|'title'|'zone'
-export type CalendarPlan={action:'add'|'query';title?:string;date?:string;start?:Clock;end?:Clock;duration?:number;period?:string;startChoices?:string[];foreignZone?:boolean}
+export type CalendarPlan={action:'add'|'query';title?:string;description?:string;date?:string;start?:Clock;end?:Clock;duration?:number;period?:string;startChoices?:string[];foreignZone?:boolean}
 function numeric(raw:string){
   if(/^[-−]?\d+(?:\.\d+)?$/.test(raw))return Number(raw.replace('−','-'))
   const digits='零一二三四五六七八九';let result=0,part=0
@@ -108,6 +108,62 @@ export function calendarRequest(raw:string,now:number):CalendarPlan|undefined {
   }else return
   title=trimTitle(title)
   if(title&&title.length<=160)plan.title=title
+  return plan
+}
+function modelClock(raw:unknown):Clock|undefined {
+  if(typeof raw!=='string')return
+  const match=raw.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/)
+  if(!match)return
+  const hour=Number(match[1]),minute=Number(match[2])
+  if(hour>23||minute>59)return
+  return {minute:hour*60+minute,ambiguous:false}
+}
+function modelDate(raw:unknown,now:number){
+  if(typeof raw!=='string')return ''
+  const value=raw.trim().replace(/\//g,'-')
+  if(/^\d{4}-\d{1,2}-\d{1,2}$/.test(value)){
+    const [year,month,day]=value.split('-')
+    return dateValue(`${year}-${month.padStart(2,'0')}-${day.padStart(2,'0')}`,now)
+  }
+  return dateValue(value,now)
+}
+function modelDescription(raw:unknown){
+  if(typeof raw!=='string')return ''
+  return raw.trim().replace(/^(?:会议|日程)?(?:内容|内容为|内容是)(?:是|为|[:：])?\s*/,'').trim().slice(0,1000)
+}
+
+/**
+ * Prefer the semantic fields extracted by the model. The deterministic parser
+ * remains a fallback for older model responses and for missing temporal detail,
+ * but it must never overwrite the model's title or content.
+ */
+export function calendarPlanFromRoute(route:any,raw:string,now:number):CalendarPlan|undefined {
+  const value=route?.calendar
+  if(!value||typeof value!=='object'||Array.isArray(value))return calendarRequest(raw,now)
+  const fallback=calendarRequest(raw,now)
+  const action=value.action==='query'?'query':value.action==='add'?'add':fallback?.action??'add'
+  const plan:CalendarPlan={...(fallback||{}),action}
+  const title=typeof value.title==='string'?trimTitle(value.title.trim().slice(0,160)):''
+  if(title)plan.title=title;else delete plan.title
+  const description=modelDescription(value.description)
+  if(description)plan.description=description;else delete plan.description
+  if(typeof value.date==='string'){
+    const date=modelDate(value.date,now)
+    if(date)plan.date=date
+  }
+  if(typeof value.start==='string'){
+    const start=modelClock(value.start)
+    if(start)plan.start=start
+  }
+  if(typeof value.end==='string'){
+    const end=modelClock(value.end)
+    if(end)plan.end=end
+  }
+  if(Number.isSafeInteger(value.durationMinutes)&&value.durationMinutes>0&&value.durationMinutes<=1440){
+    plan.duration=value.durationMinutes
+  }
+  if(typeof value.end==='string'&&Number.isSafeInteger(value.durationMinutes)===false)delete plan.duration
+  if(Number.isSafeInteger(value.durationMinutes)&&!value.end)delete plan.end
   return plan
 }
 function endMinute(plan:CalendarPlan){

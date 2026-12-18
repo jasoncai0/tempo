@@ -68,6 +68,7 @@ export type CalendarEventReminder = {
 export type CalendarEventInput = {
   id: string
   title: string
+  description?: string
   startAt: string
   endAt: string
 }
@@ -607,9 +608,10 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
         const endMs = Date.parse(event.endAt)
         if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= current) continue
         const title = String(event.title || '未命名日程').slice(0, 200)
+        const description = String(event.description || '').trim().slice(0, 1000)
         const message = startMs <= current
-          ? `《${title}》正在进行，开始于 ${startFormat.format(startMs)}。`
-          : `《${title}》将于 ${startFormat.format(startMs)} 开始。`
+          ? `《${title}》正在进行，开始于 ${startFormat.format(startMs)}。${description ? `内容：${description}。` : ''}`
+          : `《${title}》将于 ${startFormat.format(startMs)} 开始。${description ? `内容：${description}。` : ''}`
         insert.run(
           'cal-' + event.id,
           event.id,
