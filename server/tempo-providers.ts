@@ -23,7 +23,7 @@ export type LlmProvider = {
   model: string
   available: boolean
   reason?: string
-  chat(messages: LlmMessage[], options?: {tools?: LlmTool[]}): Promise<LlmResult>
+  chat(messages: LlmMessage[], options?: {tools?: LlmTool[]; signal?: AbortSignal}): Promise<LlmResult>
   describe(): ProviderDescription
 }
 export type EmbeddingProvider = {
@@ -42,6 +42,8 @@ export type SpeechToTextProvider = {
   model: string
   available: boolean
   reason?: string
+  apiKey?: string
+  baseUrl?: string
   transcribe(audio: Uint8Array, options?: {mimeType?: string}): Promise<string>
   describe(): ProviderDescription
 }
@@ -51,7 +53,10 @@ export type TextToSpeechProvider = {
   model: string
   available: boolean
   reason?: string
-  synthesize(text: string, options?: {voice?: string}): Promise<{audio: Uint8Array; mimeType: string}>
+  apiKey?: string
+  baseUrl?: string
+  synthesize(text: string, options?: {voice?: string; format?: 'mp3' | 'pcm'}): Promise<{audio: Uint8Array; mimeType: string}>
+  streamSynthesize?(text: string, options?: {voice?: string; format?: 'mp3' | 'pcm'; signal?: AbortSignal}): Promise<{audio: ReadableStream<Uint8Array>; mimeType: string}>
   describe(): ProviderDescription
 }
 export type ProviderDescription = {
@@ -60,6 +65,7 @@ export type ProviderDescription = {
   model: string
   available: boolean
   reason?: string
+  voices?: string[]
 }
 export type ProviderRegistry = {
   llm: LlmProvider
@@ -174,7 +180,9 @@ export function createLlmProvider(id: string, env: Env = process.env, fetchImpl:
             'x-provider': config.provider
           },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(Number(env.TEMPO_LLM_TIMEOUT_MS) || 60000)
+          signal: options.signal
+            ? AbortSignal.any([options.signal, AbortSignal.timeout(Number(env.TEMPO_LLM_TIMEOUT_MS) || 60000)])
+            : AbortSignal.timeout(Number(env.TEMPO_LLM_TIMEOUT_MS) || 60000)
         })
       } catch (error: any) {
         throw providerError(config.provider, 502, `连接失败：${error?.message || '网络错误'}`)
@@ -333,6 +341,7 @@ export function createSttProvider(id: string, env: Env = process.env, fetchImpl:
   const available = !config.reason
   return {
     capability: 'stt', id: config.provider, model: config.model, available, reason: config.reason,
+    apiKey: config.key, baseUrl: config.base,
     describe: () => ({capability: 'stt', id: config.provider, model: config.model, available, ...(config.reason ? {reason: config.reason} : {})}),
     async transcribe(audio, options = {}) {
       if (!available) throw unavailable(config.provider, config.reason || '供应商不可用')
@@ -398,15 +407,20 @@ export function createTtsProvider(id: string, env: Env = process.env, fetchImpl:
   }
   const config = buildSpeechConfig('tts', id, env)
   const available = !config.reason
+  const voices = config.provider === 'openai' || config.provider === 'openai-compatible'
+    ? ['coral', 'alloy', 'onyx']
+    : [config.voice]
   return {
     capability: 'tts', id: config.provider, model: config.model, available, reason: config.reason,
-    describe: () => ({capability: 'tts', id: config.provider, model: config.model, available, ...(config.reason ? {reason: config.reason} : {})}),
+    apiKey: config.key, baseUrl: config.base,
+    describe: () => ({capability: 'tts', id: config.provider, model: config.model, available, voices, ...(config.reason ? {reason: config.reason} : {})}),
     async synthesize(text, options = {}) {
       if (!available) throw unavailable(config.provider, config.reason || '供应商不可用')
       const input = text.trim()
       if (!input) throw providerError(config.provider, 400, '要合成的文字不能为空')
       if (input.length > 2000) throw providerError(config.provider, 400, '单次语音合成不能超过 2000 字')
       if (config.provider === 'volcengine') {
+        const format = options.format || (env.VOLC_TTS_ENCODING === 'pcm' ? 'pcm' : 'mp3')
         const reqid = randomUUID()
         let res: Response
         try {
@@ -416,7 +430,7 @@ export function createTtsProvider(id: string, env: Env = process.env, fetchImpl:
             body: JSON.stringify({
               app: {appid: config.appId, token: config.token, cluster: config.cluster},
               user: {uid: 'tempo'},
-              audio: {voice_type: options.voice || config.voice, encoding: env.VOLC_TTS_ENCODING || 'mp3', rate: 24000},
+              audio: {voice_type: options.voice || config.voice, encoding: format, rate: 24000},
               request: {reqid, text: input, operation: 'query'}
             }),
             signal: AbortSignal.timeout(Number(env.TEMPO_TTS_TIMEOUT_MS) || 60000)
@@ -428,22 +442,23 @@ export function createTtsProvider(id: string, env: Env = process.env, fetchImpl:
         if (typeof data?.data !== 'string' || data.data.length === 0) {
           throw providerError('volcengine', 502, `语音合成失败：${data?.message || data?.code || '没有音频数据'}`)
         }
-        return {audio: new Uint8Array(Buffer.from(data.data, 'base64')), mimeType: 'audio/mpeg'}
+        return {audio: new Uint8Array(Buffer.from(data.data, 'base64')), mimeType: format === 'pcm' ? 'audio/pcm' : 'audio/mpeg'}
       }
+      const format = options.format || env.TEMPO_TTS_FORMAT || 'mp3'
       let res: Response
       try {
         res = await fetchImpl(endpoint(config.base!, 'audio/speech'), {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            accept: 'audio/mpeg',
+            accept: format === 'pcm' ? 'audio/pcm' : 'audio/mpeg',
             authorization: `Bearer ${config.key || 'local'}`
           },
           body: JSON.stringify({
             model: config.model,
             voice: options.voice || env.TEMPO_TTS_VOICE || 'alloy',
             input,
-            response_format: env.TEMPO_TTS_FORMAT || 'mp3'
+            response_format: format
           }),
           signal: AbortSignal.timeout(Number(env.TEMPO_TTS_TIMEOUT_MS) || 60000)
         })
@@ -456,8 +471,45 @@ export function createTtsProvider(id: string, env: Env = process.env, fetchImpl:
       }
       const audio = new Uint8Array(await res.arrayBuffer())
       if (!audio.byteLength) throw providerError(config.provider, 502, '语音合成返回空音频')
-      return {audio, mimeType: res.headers.get('content-type')?.split(';')[0] || 'audio/mpeg'}
-    }
+      return {audio, mimeType: format === 'pcm' ? 'audio/pcm' : res.headers.get('content-type')?.split(';')[0] || 'audio/mpeg'}
+    },
+    ...(config.provider === 'volcengine' ? {} : {
+      async streamSynthesize(text, options = {}) {
+        if (!available) throw unavailable(config.provider, config.reason || '供应商不可用')
+        const input = text.trim()
+        if (!input) throw providerError(config.provider, 400, '要合成的文字不能为空')
+        if (input.length > 2000) throw providerError(config.provider, 400, '单次语音合成不能超过 2000 字')
+        const format = options.format || env.TEMPO_TTS_FORMAT || 'mp3'
+        const timeout = AbortSignal.timeout(Number(env.TEMPO_TTS_TIMEOUT_MS) || 60000)
+        let res: Response
+        try {
+          res = await fetchImpl(endpoint(config.base!, 'audio/speech'), {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              accept: format === 'pcm' ? 'audio/pcm' : 'audio/mpeg',
+              authorization: `Bearer ${config.key || 'local'}`
+            },
+            body: JSON.stringify({
+              model: config.model,
+              voice: options.voice || env.TEMPO_TTS_VOICE || 'alloy',
+              input,
+              response_format: format
+            }),
+            signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+          })
+        } catch (error: any) {
+          if (options.signal?.aborted) throw error
+          throw providerError(config.provider, 502, `连接失败：${error?.message || '网络错误'}`)
+        }
+        if (!res.ok) {
+          const raw = await res.text().catch(() => '')
+          throw providerError(config.provider, 502, `语音合成失败（${res.status}）：${raw.slice(0, 200) || res.statusText}`)
+        }
+        if (!res.body) throw providerError(config.provider, 502, '语音合成返回空音频')
+        return {audio: res.body, mimeType: format === 'pcm' ? 'audio/pcm' : res.headers.get('content-type')?.split(';')[0] || 'audio/mpeg'}
+      }
+    })
   }
 }
 

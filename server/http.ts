@@ -244,7 +244,7 @@ export function createDemoHttp({engine,handleVoice,fnHotkey=createFnHotkey(repor
         return json(res,200,{state:forPage(snapshot(),input.clientId)});
       }
       if(req.method!=='GET' && req.method!=='HEAD') fail(405,'仅支持读取页面');
-      const name=path==='/'?'index.html':(path==='/tempo'||path==='/tempo/')?'tempo.html':path.slice(1);
+      const name=path==='/'?'index.html':path.slice(1);
       const suffix=name.split('.').at(-1)||'';
       if(!/^[\w-]+\.[\w]+$/.test(name)||!types[suffix]) fail(404,'未找到页面');
       let bytes:Buffer;

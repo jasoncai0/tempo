@@ -32,6 +32,9 @@ let desiredGuard = null
 let guardReady = false
 let voiceMode = 'auto'
 let panel = null
+let tempo = {tasks:[],documents:[],reminders:[],notifications:[],providers:[],serverTime:null}
+let tempoSearch = null
+let tempoEditing = null
 let editingMemory = null
 let confirmingForget = null
 const questionDrafts = new Map()
@@ -424,6 +427,356 @@ function applyState(fresh) {
   player.update(state,queue)
 }
 async function refresh() { applyState(await request('/api/state?clientId='+encodeURIComponent(clientId))) }
+const TEMPO_PROVIDER_LABELS={llm:'语言模型',embedding:'语义向量',stt:'语音识别',tts:'语音合成'}
+const TEMPO_PRIORITY_LABELS=['最低','低','较低','普通','高','最高']
+const TEMPO_REMINDER_STATUS={pending:'待提醒',sending:'发送中',sent:'已提醒',failed:'发送失败',cancelled:'已取消'}
+const TEMPO_TASK_STATUS={open:'进行中',done:'已完成',cancelled:'已取消'}
+const TEMPO_VOICE_LABELS={coral:'温暖',alloy:'清晰',onyx:'沉稳'}
+const VOLC_SPEECH_KEY_URL='https://console.volcengine.com/speech/new/setting/apikeys?projectName=default'
+const VOLC_ARK_KEY_URL='https://console.volcengine.com/ark/region:ark+cn-beijing/apikey'
+const tempoDayFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'short',day:'numeric',weekday:'short'})
+const tempoClockFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false})
+const tempoDateFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+
+function tempoProviders(){return tempo.providers?.length ? tempo.providers : (state.runtime?.providers || [])}
+function tempoProvider(capability){return tempoProviders().find(item=>item.capability===capability)}
+function tempoDay(iso){const time=Date.parse(iso);return Number.isFinite(time) ? tempoDayFormat.format(time) : ''}
+function tempoClock(iso){const time=Date.parse(iso);return Number.isFinite(time) ? tempoClockFormat.format(time) : ''}
+function tempoDateTime(iso){const time=Date.parse(iso);return Number.isFinite(time) ? tempoDateFormat.format(time) : ''}
+function tempoInputValue(iso){
+  if(!iso)return ''
+  const time=Date.parse(iso)
+  if(!Number.isFinite(time))return ''
+  return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(time).replace(' ','T')
+}
+function tempoIsoValue(value){
+  if(!value)return ''
+  const normalized=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) ? value+':00+08:00' : value+'+08:00'
+  const time=Date.parse(normalized)
+  return Number.isFinite(time) ? new Date(time).toISOString() : ''
+}
+async function tempoRequest(path,{method='GET',body}={}){
+  let response
+  try {
+    response=await fetch(path,{method,headers:body===undefined ? {} : {'Content-Type':'application/json'},
+      body:body===undefined ? undefined : JSON.stringify(body),signal:AbortSignal.timeout(100000)})
+  } catch { throw Error('暂时无法连接本地服务，请检查工作台是否正在运行。') }
+  const data=await response.json().catch(()=>({}))
+  if(!response.ok) throw Object.assign(Error(data.error || '操作尚未完成，请重试。'),{status:response.status,data})
+  return data
+}
+async function refreshTempo(render=true,quiet=false){
+  try {
+    const data=await tempoRequest('/api/tempo/state')
+    tempo={...tempo,...data}
+    if(!Array.isArray(tempo.reminders))tempo.reminders=[]
+    renderVoiceRoles()
+    if(render && panel){rendered.delete('panel');renderPanel()}
+  } catch(error) {
+    if(!quiet)notice(error.message)
+  }
+}
+function showTempoError(error){
+  const suggestions=error?.data?.suggestions
+  const hint=Array.isArray(suggestions) && suggestions.length
+    ? ' 建议时段：'+suggestions.slice(0,3).map(item=>tempoDateTime(item.startAt)+'–'+tempoClock(item.endAt)).join('；')
+    : ''
+  notice((error?.message || '操作尚未完成')+hint)
+}
+async function tempoRun(work){
+  try {
+    await work()
+    await refreshTempo(false,true)
+    if(panel){rendered.delete('panel');renderPanel()}
+  } catch(error) { showTempoError(error) }
+}
+function tempoField(label,control){
+  return element('label','tempo-field',element('span','tempo-field-label',label),control)
+}
+function tempoTextInput(type,name,value=''){
+  const input=document.createElement('input')
+  input.type=type
+  input.name=name
+  input.value=value
+  return input
+}
+function tempoTextArea(name,value=''){
+  const input=document.createElement('textarea')
+  input.name=name
+  input.rows=3
+  input.value=value
+  return input
+}
+function tempoSelect(name,choices,value){
+  const input=document.createElement('select')
+  input.name=name
+  for(const [optionValue,label] of choices){
+    const option=document.createElement('option')
+    option.value=optionValue
+    option.textContent=label
+    input.append(option)
+  }
+  input.value=value
+  return input
+}
+function tempoReminderRow(reminder){
+  const row=element('div','tempo-reminder',
+    element('span','meta','提醒 '+tempoDateTime(reminder.remindAt)+' · '+(TEMPO_REMINDER_STATUS[reminder.status] || reminder.status)))
+  if(reminder.lastError)row.append(element('span','meta','失败原因：'+reminder.lastError))
+  if(['pending','failed','sending'].includes(reminder.status)){
+    row.append(button('延后 10 分钟','quiet-button',()=>{void tempoRun(()=>tempoRequest('/api/tempo/reminders/'+encodeURIComponent(reminder.id)+'/snooze',{method:'POST',body:{minutes:10}}))}),
+      button('延后 1 小时','quiet-button',()=>{void tempoRun(()=>tempoRequest('/api/tempo/reminders/'+encodeURIComponent(reminder.id)+'/snooze',{method:'POST',body:{minutes:60}}))}),
+      button('取消提醒','quiet-button',()=>{void tempoRun(()=>tempoRequest('/api/tempo/reminders/'+encodeURIComponent(reminder.id)+'/cancel',{method:'POST'}))}))
+  }
+  return row
+}
+function tempoTaskItem(task){
+  const item=element('li','tempo-item')
+  item.append(element('div','tempo-item-head',element('strong','',task.title),element('span','tempo-badge',task.kind==='calendar_event'?'日程':'任务')))
+  const meta=element('div','tempo-item-meta')
+  if(task.kind==='calendar_event' && task.calendar){
+    const from=element('time','',tempoClock(task.calendar.startAt))
+    const until=element('time','',tempoClock(task.calendar.endAt))
+    from.dateTime=task.calendar.startAt
+    until.dateTime=task.calendar.endAt
+    meta.append(element('span','meta',tempoDay(task.calendar.startAt)+' · ',from,'–',until))
+    if(task.calendar.location)meta.append(element('span','meta',' · '+task.calendar.location))
+  }
+  if(task.dueAt)meta.append(element('span','meta','截止 '+tempoDateTime(task.dueAt)))
+  meta.append(element('span','meta','优先级 '+(TEMPO_PRIORITY_LABELS[task.priority] ?? task.priority)))
+  meta.append(element('span','task-status'+(task.status==='done'?' good':''),TEMPO_TASK_STATUS[task.status] || task.status))
+  item.append(meta)
+  if(task.description)item.append(element('p','meta',task.description))
+  const actions=element('div','action-row')
+  actions.append(button('编辑','secondary small',()=>{
+    tempoEditing=task
+    rendered.delete('panel')
+    renderPanel()
+    $('dialog-content').scrollTop=0
+  }))
+  if(task.status==='open')actions.append(button('完成','primary small',()=>{void tempoRun(()=>tempoRequest('/api/tempo/tasks/'+encodeURIComponent(task.id)+'/complete',{method:'POST',body:{expectedRevision:task.revision}}))}))
+  actions.append(button('删除','secondary small',()=>{
+    if(!window.confirm('删除这个任务？'))return
+    void tempoRun(async()=>{
+      await tempoRequest('/api/tempo/tasks/'+encodeURIComponent(task.id)+'?expectedRevision='+encodeURIComponent(task.revision),{method:'DELETE'})
+      if(tempoEditing?.id===task.id)tempoEditing=null
+    })
+  }))
+  item.append(actions)
+  for(const reminder of (tempo.reminders || []).filter(entry=>entry.taskId===task.id))item.append(tempoReminderRow(reminder))
+  return item
+}
+function tempoTaskSection(title,tasks,emptyText){
+  const section=element('div','tempo-section',element('h4','tempo-heading',title))
+  if(tasks.length)section.append(element('ul','tempo-items',...tasks.map(tempoTaskItem)))
+  else section.append(element('p','meta',emptyText))
+  return section
+}
+function tempoSearchResult(){
+  if(!tempoSearch)return null
+  const block=element('div','tempo-search-result')
+  block.append(element('p','meta',(tempoSearch.mode==='vector'?'语义检索':'关键词检索')+'：'+(tempoSearch.query || '')))
+  if(tempoSearch.degraded)block.append(element('p','notice-inline',tempoSearch.degraded))
+  const tasks=tempoSearch.tasks || []
+  const documents=tempoSearch.documents || []
+  if(!tasks.length && !documents.length)block.append(element('p','meta','没有找到匹配的任务或文档。'))
+  for(const hit of tasks)block.append(element('div','tempo-hit',element('strong','',hit.task.title),element('span','meta',' · '+(hit.task.kind==='calendar_event'?'日程':'任务')),
+    element('p','meta',hit.snippet || hit.task.description || '')))
+  for(const hit of documents)block.append(element('div','tempo-hit',element('strong','',hit.document.name),element('span','meta',' · 文档'),
+    element('p','meta',hit.snippet || '')))
+  return block
+}
+function tempoForm(){
+  const editing=tempoEditing
+  const kind=editing?.kind || 'calendar_event'
+  const form=element('form','tempo-form')
+  const title=tempoTextInput('text','title',editing?.title || '')
+  title.required=true
+  title.placeholder='例如：产品评审 / 准备周报'
+  const kindSelect=tempoSelect('kind',[['calendar_event','日程（日历）'],['general','待办任务']],kind)
+  kindSelect.disabled=Boolean(editing)
+  const priority=tempoSelect('priority',TEMPO_PRIORITY_LABELS.map((label,index)=>[String(index),label]),String(editing?.priority ?? 3))
+  const start=tempoTextInput('datetime-local','startAt',tempoInputValue(editing?.calendar?.startAt))
+  const end=tempoTextInput('datetime-local','endAt',tempoInputValue(editing?.calendar?.endAt))
+  const due=tempoTextInput('datetime-local','dueAt',tempoInputValue(editing?.dueAt))
+  const location=tempoTextInput('text','location',editing?.calendar?.location || '')
+  location.placeholder='可选'
+  const description=tempoTextArea('description',editing?.description || '')
+  const reminder=tempoTextInput('number','reminderMinutes',editing ? '0' : (kind==='calendar_event' ? '15' : '0'))
+  reminder.min='0'
+  reminder.max='10080'
+  reminder.step='1'
+  if(!editing)kindSelect.addEventListener('change',()=>{reminder.value=kindSelect.value==='calendar_event' ? '15' : '0'})
+  const submit=element('button','primary small',editing ? '保存修改' : '创建')
+  submit.type='submit'
+  const actions=element('div','action-row',submit)
+  if(editing)actions.append(button('取消编辑','secondary small',()=>{tempoEditing=null;rendered.delete('panel');renderPanel()}))
+  form.append(
+    element('div','tempo-form-head',element('h4','tempo-heading',editing ? '编辑任务' : '新建任务'),element('span','meta','时间按上海时区填写')),
+    tempoField('标题',title),
+    element('div','tempo-form-row',tempoField('类型',kindSelect),tempoField('优先级',priority)),
+    element('div','tempo-form-row',tempoField('开始时间（日程）',start),tempoField('结束时间（日程）',end)),
+    element('div','tempo-form-row',tempoField('截止时间（待办）',due),tempoField('地点',location)),
+    tempoField('描述',description),
+    tempoField(editing ? '新增提醒（提前分钟，0 不新增）' : '提前提醒（分钟，0 不提醒）',reminder),
+    actions)
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    if(form.dataset.busy)return
+    form.dataset.busy='1'
+    try {
+      const selectedKind=editing ? editing.kind : kindSelect.value
+      const name=title.value.trim()
+      if(!name){notice('请输入任务标题。');return}
+      const startAt=selectedKind==='calendar_event' ? tempoIsoValue(start.value) : ''
+      const endAt=selectedKind==='calendar_event' ? tempoIsoValue(end.value) : ''
+      const dueAt=tempoIsoValue(due.value)
+      if(selectedKind==='calendar_event' && (!startAt || !endAt)){notice('日程需要开始时间和结束时间。');return}
+      if(selectedKind==='calendar_event' && Date.parse(endAt)<=Date.parse(startAt)){notice('结束时间必须晚于开始时间。');return}
+      const payload={title:name,description:description.value.trim(),kind:selectedKind,priority:Number(priority.value)}
+      if(dueAt)payload.dueAt=dueAt
+      if(selectedKind==='calendar_event')Object.assign(payload,{startAt,endAt,timeZone:'Asia/Shanghai',location:location.value.trim()})
+      const minutes=Number(reminder.value || 0)
+      const base=startAt || dueAt
+      const reminderPayload=minutes>0 && base
+        ? {remindAt:new Date(Date.parse(base)-minutes*60000).toISOString(),channel:'in-app',message:name+'即将开始'}
+        : null
+      if(editing){
+        await tempoRequest('/api/tempo/tasks/'+encodeURIComponent(editing.id),{method:'PATCH',body:{...payload,expectedRevision:editing.revision}})
+        if(reminderPayload)await tempoRequest('/api/tempo/reminders',{method:'POST',body:{taskId:editing.id,...reminderPayload}})
+      } else {
+        await tempoRequest('/api/tempo/tasks',{method:'POST',body:{...payload,...(reminderPayload ? {reminders:[reminderPayload]} : {})}})
+      }
+      tempoEditing=null
+      await refreshTempo(false,true)
+      rendered.delete('panel')
+      renderPanel()
+    } catch(error) { showTempoError(error) }
+    finally { delete form.dataset.busy }
+  })
+  return form
+}
+function tempoFileBase64(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader()
+    reader.onerror=()=>reject(Error('读取文件失败'))
+    reader.onload=()=>{const value=String(reader.result || '');resolve(value.includes(',') ? value.slice(value.indexOf(',')+1) : value)}
+    reader.readAsDataURL(file)
+  })
+}
+function tempoCalendarPanel(){
+  const wrap=element('div','tempo-panel')
+  const searchForm=element('form','tempo-search')
+  const query=tempoTextInput('search','q',tempoSearch?.query || '')
+  query.placeholder='语义搜索任务、日程和文档'
+  const submit=element('button','primary small','搜索')
+  submit.type='submit'
+  searchForm.append(query,submit,button('清除','secondary small',()=>{tempoSearch=null;rendered.delete('panel');renderPanel()}))
+  searchForm.addEventListener('submit',async event=>{
+    event.preventDefault()
+    const q=query.value.trim()
+    if(!q){notice('请输入搜索内容。');return}
+    try {
+      tempoSearch=await tempoRequest('/api/tempo/search?q='+encodeURIComponent(q)+'&type=all&limit=8')
+      rendered.delete('panel')
+      renderPanel()
+    } catch(error) { showTempoError(error) }
+  })
+  wrap.append(searchForm)
+  const result=tempoSearchResult()
+  if(result)wrap.append(result)
+  wrap.append(tempoForm())
+  const calendarTasks=(tempo.tasks || []).filter(task=>task.kind==='calendar_event' && task.status!=='cancelled')
+    .sort((a,b)=>Date.parse(a.calendar?.startAt || '')-Date.parse(b.calendar?.startAt || ''))
+  const generalTasks=(tempo.tasks || []).filter(task=>task.kind==='general' && task.status!=='cancelled')
+    .sort((a,b)=>Date.parse(a.dueAt || '')-Date.parse(b.dueAt || ''))
+  wrap.append(tempoTaskSection('任务日程',calendarTasks,'还没有任务日程。'))
+  wrap.append(element('div','tempo-section',element('h4','tempo-heading','对话添加的日程'),calendarView(state.calendarEvents)))
+  wrap.append(tempoTaskSection('待办任务',generalTasks,'还没有待办任务。'))
+  const documents=tempo.documents || []
+  const documentSection=element('div','tempo-section',element('h4','tempo-heading','知识库'))
+  const upload=element('div','tempo-upload')
+  const fileInput=document.createElement('input')
+  fileInput.type='file'
+  fileInput.accept='.md,.txt,.docx,.pdf,text/plain,text/markdown,application/pdf'
+  const uploadButton=button('上传文档','secondary small',async()=>{
+    const file=fileInput.files?.[0]
+    if(!file){notice('请选择要上传的文档。');return}
+    uploadButton.disabled=true
+    try {
+      const contentBase64=await tempoFileBase64(file)
+      await tempoRequest('/api/tempo/documents',{method:'POST',body:{name:file.name,contentBase64,mimeType:file.type || undefined}})
+      fileInput.value=''
+      await refreshTempo(false,true)
+      rendered.delete('panel')
+      renderPanel()
+    } catch(error) { showTempoError(error) }
+    finally { uploadButton.disabled=false }
+  })
+  upload.append(fileInput,uploadButton)
+  documentSection.append(upload,element('p','meta','支持 .md、.txt、.docx 和带文字层的 .pdf，单文件 10 MB 以内。'))
+  if(documents.length){
+    const list=element('ul','tempo-documents')
+    for(const doc of documents){
+      list.append(element('li','',element('strong','',doc.name),element('span','meta',' · '+Math.max(1,Math.round(doc.sizeBytes/1024))+' KB'),
+        button('删除','quiet-button',()=>{if(!window.confirm('删除这份文档？'))return;void tempoRun(()=>tempoRequest('/api/tempo/documents/'+encodeURIComponent(doc.id),{method:'DELETE'}))})))
+    }
+    documentSection.append(list)
+  } else documentSection.append(element('p','meta','还没有上传文档。'))
+  wrap.append(documentSection)
+  const notifications=tempo.notifications || []
+  const notificationSection=element('div','tempo-section',element('h4','tempo-heading','提醒通知'))
+  if(notifications.length){
+    for(const note of notifications){
+      const card=element('div','tempo-notification',element('strong','',note.title),element('span','meta',' · '+tempoDateTime(note.createdAt)),
+        element('p','meta',note.body))
+      if(note.readAt)card.append(element('span','meta','已读'))
+      else card.append(button('标为已读','quiet-button',()=>{void tempoRun(()=>tempoRequest('/api/tempo/notifications/'+encodeURIComponent(note.id)+'/read',{method:'POST'}))}))
+      notificationSection.append(card)
+    }
+  } else notificationSection.append(element('p','meta','还没有提醒通知。'))
+  wrap.append(notificationSection)
+  return wrap
+}
+function tempoProviderPanel(){
+  const wrap=element('div','tempo-providers')
+  wrap.append(element('p','meta','供应商由本机环境变量或 .env 决定，修改后重启服务生效；密钥不会写入浏览器。'))
+  const providers=tempoProviders()
+  for(const capability of ['llm','embedding','stt','tts']){
+    const item=providers.find(entry=>entry.capability===capability)
+    const card=element('section','tempo-provider-card',
+      element('div','tempo-item-head',element('strong','',TEMPO_PROVIDER_LABELS[capability]),element('span','task-status'+(item?.available?' good':''),item?.available ? '可用' : '不可用')),
+      element('p','meta',item ? (item.id+(item.model?' · '+item.model:'')) : '未注册供应商'))
+    if(item?.reason)card.append(element('p','meta','原因：'+item.reason))
+    if(item?.voices?.length)card.append(element('p','meta','可用音色：'+item.voices.map(voice=>TEMPO_VOICE_LABELS[voice] || voice).join('、')))
+    wrap.append(card)
+  }
+  wrap.append(element('div','action-row',
+    button('打开火山语音控制台（申请语音 Key）','primary small',()=>window.open(VOLC_SPEECH_KEY_URL,'_blank','noopener,noreferrer')),
+    button('打开火山方舟控制台（申请方舟 Key）','secondary small',()=>window.open(VOLC_ARK_KEY_URL,'_blank','noopener,noreferrer')),
+    button('重新检查','secondary small',()=>{void refreshTempo(true,false)})))
+  wrap.append(element('div','tempo-provider-help',
+    element('p','','语音识别/合成：默认使用 OPENAI_API_KEY；火山用 TEMPO_STT_PROVIDER=volcengine、TEMPO_TTS_PROVIDER=volcengine，并设置 VOLC_STT_APP_ID / VOLC_STT_TOKEN、VOLC_TTS_APP_ID / VOLC_TTS_TOKEN。'),
+    element('p','','语言模型：TEMPO_LLM_PROVIDER=openai|deepseek|volcengine，并配置 OPENAI_API_KEY、DEEPSEEK_API_KEY 或 ARK_API_KEY / ARK_MODEL。'),
+    element('p','meta','火山语音 Key 页面：'+VOLC_SPEECH_KEY_URL)))
+  return wrap
+}
+function renderVoiceRoles(){
+  const select=$('voice-role')
+  if(!select)return
+  const tts=tempoProvider('tts')
+  const voices=tts?.voices?.length ? tts.voices : ['coral','alloy','onyx']
+  select.replaceChildren(...voices.map(value=>{
+    const option=document.createElement('option')
+    option.value=value
+    option.textContent=TEMPO_VOICE_LABELS[value] || value
+    return option
+  }))
+  if(!voices.includes(voiceRole))voiceRole=voices[0] || 'coral'
+  select.value=voiceRole
+  select.disabled=Boolean(tts && !tts.available)
+}
+
 async function act(type, fields={}) {
   const id=fields.approvalId || fields.questionId || fields.memoryId || fields.taskId || ''
   const key=type+':'+id
@@ -624,8 +977,11 @@ function endFnCapture(){
 }
 async function startCapture(pushToTalk=false){
   if(connecting || !online || !hotkeySession || leaving)return
-  if (state.runtime?.configured===false) {
-    notice('尚未配置语音服务。启动服务前设置 OPENAI_API_KEY 即可连接麦克风。你也可以先输入文字。')
+  const stt=tempoProvider('stt')
+  const voiceReady=state.runtime?.voiceConfigured!==undefined ? state.runtime.voiceConfigured : stt ? stt.available : state.runtime?.configured!==false
+  if (!voiceReady) {
+    openPanel('providers')
+    notice('尚未配置语音识别服务。请点底部“供应商”查看状态，或先输入文字。')
     return
   }
   connecting=true
@@ -663,7 +1019,7 @@ $('stop-speaking').onclick=stopSpeech
 function renderSpeechToggle() {
   const toggle=$('play-toggle')
   toggle.setAttribute('aria-pressed',String(enabledSpeech))
-  toggle.title='使用 OpenAI 合成语音朗读 Viki 的新回复'
+  toggle.title='使用当前语音供应商朗读时伴的新回复'
   toggle.firstElementChild.replaceChildren(icon(enabledSpeech ? 'volume' : 'mute'))
   toggle.lastElementChild.textContent=enabledSpeech ? '自动播报已开启' : '自动播报已关闭'
 }
@@ -676,11 +1032,13 @@ function setSpeech(value) {
 }
 $('play-toggle').onclick=()=>setSpeech(!enabledSpeech)
 function setRole(role) {
-  if(!['coral','alloy','onyx'].includes(role))role='coral'
+  const options=[...$('voice-role').options].map(option=>option.value)
+  if(!options.includes(role))role=options[0] || 'coral'
   voiceRole=role
   $('voice-role').value=role
   remember('voiceRole',role)
 }
+renderVoiceRoles()
 setRole(voiceRole)
 $('voice-role').onchange=()=>{setRole($('voice-role').value);void unlockSpeech()}
 renderSpeechToggle()
@@ -779,21 +1137,23 @@ for (const btn of document.querySelectorAll('[data-example]')) btn.onclick=()=>{
   input.focus()
 }
 
-const panelInfo={mail:['模拟邮箱','inbox'],calendar:['日历','calendar'],memory:['用户记忆','memory'],trace:['执行记录','activity'],history:['历史草稿','history']}
+const panelInfo={mail:['模拟邮箱','inbox'],calendar:['日历','calendar'],memory:['用户记忆','memory'],trace:['执行记录','activity'],history:['历史草稿','history'],providers:['供应商','sliders']}
 function openPanel(kind,id) {
   panel={kind,id}
   rendered.delete('panel')
   editingMemory=null
   confirmingForget=null
+  if(kind==='calendar'){tempoEditing=null;tempoSearch=null}
   renderPanel()
   if (!dialog.open) dialog.showModal()
+  if(kind==='calendar'||kind==='providers')void refreshTempo(true,false)
 }
 function renderPanel() {
   if (!panel) return
   const {kind,id}=panel
   const content=$('dialog-content')
   const source={mail:state.sent,calendar:state.calendarEvents,memory:state.memories,trace:state.trace,history:state.history}[kind]
-  if (!changed('panel',[kind,id,source,kind==='mail' && state.sendPermission,kind==='trace' && state.mockNextFailure,editingMemory,confirmingForget])) return
+  if (!changed('panel',[kind,id,source,kind==='mail' && state.sendPermission,kind==='trace' && state.mockNextFailure,kind==='calendar' && [tempo,tempoSearch,tempoEditing],editingMemory,confirmingForget])) return
   if (kind==='memory' && editingMemory && content.querySelector('[data-editing]')?.dataset.editing===editingMemory) return
   $('dialog-title').textContent=panelInfo[kind][0]
   $('dialog-icon').replaceChildren(icon(panelInfo[kind][1]))
@@ -801,13 +1161,15 @@ function renderPanel() {
     const enabled=state.sendPermission?.enabled===true
     const permission=element('section','send-permission',
       element('div','task-line',element('h3','','模拟邮件免重复确认'),element('span','task-status'+(enabled?' good':''),enabled?'已启用':'未启用')),
-      element('p','meta',enabled ? '只有你明确要求发送时，Viki 才会投递到模拟邮箱。'
+      element('p','meta',enabled ? '只有你明确要求发送时，时伴才会投递到模拟邮箱。'
         : '要启用，可对当前邮件说或输入“确认发送，后续不需要二次确认”。许可仅适用于明确要求投递的模拟邮件。'))
     if (enabled) permission.append(button('撤销免重复确认','secondary small',()=>act('revokeSendPermission')))
     const entries=[...source].reverse().map(item=>mailEntry(item))
     keepDetails(content,[permission,...(entries.length ? entries : [emptyView('模拟邮箱里还没有邮件','完成投递后，可以在这里查看邮件和回执。')])])
   } else if (kind==='calendar') {
-    content.replaceChildren(calendarView(source))
+    content.replaceChildren(tempoCalendarPanel())
+  } else if (kind==='providers') {
+    content.replaceChildren(tempoProviderPanel())
   } else if (kind==='history') {
     const target=source.find(item=>item.id===id)
     content.replaceChildren(target ? mailEntry(target,true) : emptyView('草稿已更新','请关闭后重新打开。'))
@@ -866,17 +1228,23 @@ dialog.addEventListener('click',e=>{
   if (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom) closeDialog()
 })
 void refresh().catch(err=>notice(err.message))
+void refreshTempo(false,true)
+setInterval(()=>{
+  const active=document.activeElement
+  const editing=dialog.open && active && dialog.contains(active) && ['INPUT','TEXTAREA','SELECT'].includes(active.tagName)
+  if(online && !document.hidden && !editing)void refreshTempo(true,true)
+},10000)
 function renderFn(){
   const hint=$('fn-hint')
   hint.textContent=fnHeld?'Fn · 松开挂断':fnMode==='permission'?'Fn · 需要系统权限':'按住 Fn 说话'
   $('fn-enable').hidden=!['permission','unavailable'].includes(fnMode)
   $('voice-connect').disabled=connecting || !online || !hotkeySession
-  hint.title=fnMode==='permission'?'要优先响应系统 Fn，请在 macOS「隐私与安全性 → 辅助功能」中允许启动 Viki 的应用，然后重新打开工作台。':fnMode==='native'?'按住 Fn 开始听写，松开后挂断并校对。':'按住 Fn 开始听写，松开后挂断并校对。需要浏览器能接收到此键。'
+  hint.title=fnMode==='permission'?'要优先响应系统 Fn，请在 macOS「隐私与安全性 → 辅助功能」中允许启动时伴的应用，然后重新打开工作台。':fnMode==='native'?'按住 Fn 开始听写，松开后挂断并校对。':'按住 Fn 开始听写，松开后挂断并校对。需要浏览器能接收到此键。'
 }
 $('fn-enable').onclick=async()=>{
   try{
     await request('/api/hotkey/enable',{})
-    notice('请在 macOS 系统设置中允许 Viki 的辅助功能访问，随后再点一次“启用系统 Fn”。')
+    notice('请在 macOS 系统设置中允许时伴的辅助功能访问，随后再点一次“启用系统 Fn”。')
   }catch(e){notice(e.message)}
 }
 const fn=bindFnHotkey(window,{

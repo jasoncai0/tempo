@@ -226,3 +226,44 @@ summary { cursor:pointer; font-size:13px; color:#416448; }
 .send-permission { padding:12px; margin-bottom:12px; border:1px solid var(--border); background:var(--wash); border-radius:9px; }
 .send-permission h3 { font-size:14px; }
 .send-permission p { margin:6px 0; }
+
+.tempo-panel { display:grid; gap:14px; }
+.tempo-search { display:flex; gap:8px; flex-wrap:wrap; }
+.tempo-search input { flex:1; min-width:180px; padding:8px 10px; border:1px solid #c7d4c6; border-radius:7px; }
+.tempo-section { display:grid; gap:7px; }
+.tempo-heading { font-size:14px; font-weight:650; }
+.tempo-form { display:grid; gap:9px; padding:12px; border:1px solid var(--border); border-radius:10px; background:var(--wash); }
+.tempo-form-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.tempo-form input,.tempo-form select,.tempo-form textarea { width:100%; padding:7px 9px; border:1px solid #c7d4c6; border-radius:7px; background:white; color:var(--ink); }
+.tempo-form textarea { resize:vertical; }
+.tempo-form-row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.tempo-field { display:grid; gap:4px; font-size:12px; color:#485a51; }
+.tempo-field-label { font-weight:550; }
+.tempo-items { list-style:none; padding:0; margin:0; }
+.tempo-item { padding:10px 0; border-bottom:1px solid #e4eadd; }
+.tempo-item:last-child { border-bottom:0; }
+.tempo-item-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.tempo-item-head strong { overflow-wrap:anywhere; }
+.tempo-item-meta { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:4px; }
+.tempo-badge { flex:none; font-size:11px; padding:3px 6px; border-radius:5px; background:#edf2eb; color:#485a51; }
+.tempo-item .action-row { margin-top:8px; }
+.tempo-reminder { display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-top:6px; padding:6px 8px; border-radius:6px; background:#f8f9f6; }
+.tempo-search-result,.tempo-hit { display:grid; gap:4px; }
+.tempo-search-result { padding:10px; border:1px solid var(--border); border-radius:9px; }
+.tempo-hit { padding:7px 0; border-bottom:1px solid #e4eadd; }
+.tempo-hit:last-child { border-bottom:0; }
+.notice-inline { padding:7px 9px; border-radius:7px; background:#fff8e9; color:#785c2f; font-size:12px; }
+.tempo-upload { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.tempo-upload input { max-width:100%; font-size:12px; }
+.tempo-documents { list-style:none; padding:0; margin:0; }
+.tempo-documents li { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:7px 0; border-bottom:1px solid #e4eadd; }
+.tempo-documents li strong { overflow-wrap:anywhere; }
+.tempo-documents li:last-child { border-bottom:0; }
+.tempo-notification { padding:9px 0; border-bottom:1px solid #e4eadd; }
+.tempo-notification:last-child { border-bottom:0; }
+.tempo-providers { display:grid; gap:10px; }
+.tempo-provider-card { padding:11px; border:1px solid var(--border); border-radius:9px; background:var(--wash); }
+.tempo-provider-card .meta { margin-top:5px; overflow-wrap:anywhere; }
+.tempo-provider-help { padding:10px; border-radius:9px; background:#f8f9f6; font-size:12px; line-height:1.7; overflow-wrap:anywhere; }
+.tempo-provider-help p + p { margin-top:6px; }
+@media (max-width:520px) { .tempo-form-row { grid-template-columns:1fr; } }

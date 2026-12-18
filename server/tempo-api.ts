@@ -55,6 +55,7 @@ export function createTempoHttp(service: TempoService, providers: ProviderRegist
         return reply(res, 200, {
           tasks: store.tasks.list({limit: 200}),
           documents: store.documents.list(100),
+          reminders: store.reminders.list(),
           notifications: store.reminders.notifications(20),
           providers: providers.describe(),
           serverTime: new Date(store.now()).toISOString()

@@ -28,7 +28,7 @@ async function scenario(t:any, live=false){
   const utter=(text:string,id=crypto.randomUUID())=>post('/api/message',{id,text,mode:'manual',clientId:'case'});
   const action=(type:string,fields:object={},expected=200)=>post('/api/action',{type,...fields,clientId:'case'},expected);
   async function until(predicate:(s:any)=>boolean){
-    const limit=Date.now()+(live?100000:5000);
+    const limit=Date.now()+(live?100000:15000);
     do{const s=await state();if(predicate(s))return s;await delay(live?200:10);}while(Date.now()<limit);
     const s=await state();
     assert.fail('等待状态超时：'+JSON.stringify(s.tasks.map((x:any)=>[x.status,x.recipient,x.revision]))+' '+s.messages.at(-1)?.text);

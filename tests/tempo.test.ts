@@ -307,7 +307,7 @@ test('Tempo HTTP search indexes documents and the assistant can call search_know
   assert.match(assistant.data.reply, /护照/)
 })
 
-test('Tempo page is served alongside the existing workspace', async t => {
+test('Tempo features live in the existing workspace page', async t => {
   const db = new DatabaseSync(':memory:', {allowExtension: true})
   const inbox = createInbox(db)
   const engine = createEngine({db, emit: () => {}, delayMs: 1})
@@ -325,12 +325,16 @@ test('Tempo page is served alongside the existing workspace', async t => {
     db.close()
   })
   const base = `http://127.0.0.1:${(app.server.address() as any).port}`
-  const page = await fetch(base + '/tempo')
+  const page = await fetch(base + '/')
   assert.equal(page.status, 200)
   const html = await page.text()
   assert.match(html, /时伴/)
-  assert.match(html, /tempo\.js/)
+  assert.match(html, /日历/)
+  assert.doesNotMatch(html, /tempo\.js/)
+  const removed = await fetch(base + '/tempo')
+  assert.equal(removed.status, 404)
   const state = await fetch(base + '/api/tempo/state')
   assert.equal(state.status, 200)
   assert.ok(Array.isArray((await state.json()).providers))
+  assert.ok(Array.isArray((await (await fetch(base + '/api/tempo/state')).json()).reminders))
 })

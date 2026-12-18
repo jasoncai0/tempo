@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#16473e">
-  <title>Viki · 语音工作台</title>
+  <title>时伴 · 语音工作台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='13' fill='%2317473f'/%3E%3Cpath d='M10 24v3m7-12v17m7-21v26m7-19v13m7-9v4' fill='none' stroke='%23d5f8a6' stroke-width='3.6' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" type="module"></script>
@@ -12,21 +12,22 @@
 <body>
   <header class="site-header">
     <div class="header-inner">
-      <div class="brand" aria-label="Viki 个人语音助手">
+      <div class="brand" aria-label="时伴 个人语音助手">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-        <span class="wordmark">Viki</span><span class="brand-caption">个人语音助手</span>
+        <span class="wordmark">时伴</span><span class="brand-caption">个人语音助手</span>
       </div>
       <nav aria-label="工作台工具">
         <button class="nav-item" data-panel="mail"><span data-icon="inbox"></span><span>模拟邮箱</span><span id="mail-count" class="nav-count" hidden></span></button>
         <button class="nav-item" data-panel="calendar"><span data-icon="calendar"></span><span>日历</span></button>
         <button class="nav-item" data-panel="memory"><span data-icon="memory"></span><span>记忆</span></button>
         <button class="nav-item" data-panel="trace"><span data-icon="activity"></span><span>执行记录</span></button>
+        <button class="nav-item" data-panel="providers"><span data-icon="sliders"></span><span>供应商</span></button>
         <a id="evaluation-link" class="nav-item" href="http://127.0.0.1:4318/eval" target="_blank" rel="noopener">评测后台</a>
       </nav>
     </div>
   </header>
   <main class="workspace">
-    <div class="page-title"><div><h1>语音工作台</h1><p>与 Viki 对话，整理项目资料、起草邮件。</p></div>
+    <div class="page-title"><div><h1>语音工作台</h1><p>与时伴对话，整理项目资料、日程和待办。</p></div>
       <span id="service-status" class="service-status" role="status"><i></i><span>正在连接服务</span></span>
     </div>
     <div id="notice" class="notice" role="alert" hidden><span data-icon="info"></span><span id="notice-text"></span><button id="dismiss-notice" class="icon-button" aria-label="关闭提示"><span data-icon="x"></span></button></div>
@@ -38,7 +39,7 @@
           </div>
           <div class="speech-settings"><label for="voice-role">AI 合成音色</label><select id="voice-role">
             <option value="coral">温暖</option><option value="alloy">清晰</option><option value="onyx">沉稳</option>
-          </select><details><summary>语音指令</summary><p>草稿就绪后，说“确认发送”即可投递到模拟邮箱。有多封草稿时，可以先说“切到给 Leo 的那封邮件”。也可以说“有哪些待确认”“读一下给 Leo 的发送预览”或“取消发送”。手动模式可说“把上一句改成……”和“提交发言”。也可以说“关闭语音播报”“切换到沉稳音色”或“挂断语音”。</p></details></div>
+          </select><button type="button" id="open-providers" class="quiet-button" data-panel="providers">配置供应商 / 申请火山 Key</button><details><summary>语音指令</summary><p>草稿就绪后，说“确认发送”即可投递到模拟邮箱。有多封草稿时，可以先说“切到给 Leo 的那封邮件”。也可以说“有哪些待确认”“读一下给 Leo 的发送预览”或“取消发送”。手动模式可说“把上一句改成……”和“提交发言”。也可以说“关闭语音播报”“切换到沉稳音色”或“挂断语音”。</p></details></div>
           <div id="chat-feed" class="chat-feed" role="log" aria-label="对话记录" tabindex="0" aria-live="polite"></div>
           <div id="chat-empty" class="chat-empty"><p>试试这样说</p>
             <button class="suggestion" data-example="看看这周的项目资料，给 Maya 起草一封进展邮件。"><span>给 Maya 起草一封本周进展邮件</span><span data-icon="corner-arrow"></span></button>
@@ -65,7 +66,7 @@
           <div id="pending-list"></div>
           <div id="task-list"></div>
           <div class="task-empty" id="task-empty"><div class="empty-paper" aria-hidden="true"><div class="paper-back"></div><div class="paper-front"><span data-icon="file"></span><i></i><i></i></div><div class="paper-accent"><span data-icon="pen"></span></div></div>
-            <h3>还没有任务</h3><p>让 Viki 起草一封邮件，<br>就能在这里查看进度和草稿。</p>
+            <h3>还没有任务</h3><p>让时伴起草一封邮件，<br>就能在这里查看进度和草稿。</p>
           </div>
         </section>
         <section id="history-panel" class="panel history-panel" aria-labelledby="history-title" hidden>

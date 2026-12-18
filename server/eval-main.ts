@@ -71,7 +71,7 @@ export async function startEvaluationServer({
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   startEvaluationServer().then(app=>{
-    console.log('Viki 评测后台已启动 http://127.0.0.1:'+app.port+'/eval')
+    console.log('时伴评测后台已启动 http://127.0.0.1:'+app.port+'/eval')
     let closing=false
     async function stop(){if(!closing){closing=true;await app.stop();process.exit(0)}}
     process.once('SIGINT',stop);process.once('SIGTERM',stop)

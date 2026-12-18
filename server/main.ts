@@ -48,12 +48,12 @@ export async function startDemo({systemHotkey=false}={}){
     const db = new DatabaseSync(file, {allowExtension:true});
     opened = db;
     db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000');
-    const decide = createDecisionModel();
+    const providers = createProviderRegistry(process.env);
+    const decide = createDecisionModel({provider:providers.llm});
     const inbox = createInbox(db);
     const delayMs = integer(process.env.VIKI_STEP_MS, 2800, 0, 120000);
     let publish = () => {};
     const engine = createEngine({db, decide, emit:() => publish(), delayMs});
-    const providers = createProviderRegistry(process.env);
     const tempo = openTempoStore(db, {vectorDimension: providers.embedding.dimension});
     const indexer = createTempoIndexer(tempo, providers.embedding);
     const tempoService = createTempoService({store:tempo,embedder:providers.embedding,indexer,llm:providers.llm});
@@ -62,11 +62,22 @@ export async function startDemo({systemHotkey=false}={}){
       intervalMs: integer(process.env.TEMPO_SCHEDULER_MS, 15000, 1000, 3600000)
     });
     const tempoHttp = createTempoHttp(tempoService, providers, {scheduler});
-    const http = createDemoHttp({engine, inbox, handleVoice, tempo:tempoHttp, server, fnHotkey:systemHotkey?createFnHotkey():undefined, runtime:()=>({...decide.status(),evaluationPort:evaluationPort(),tempo:true})});
+    const http = createDemoHttp({
+      engine, inbox, tempo:tempoHttp, server,
+      handleVoice:(req,res,path)=>handleVoice(req,res,path,{providers}),
+      fnHotkey:systemHotkey?createFnHotkey():undefined,
+      runtime:()=>({
+        ...decide.status(),
+        voiceConfigured:providers.stt.available,
+        providers:providers.describe(),
+        evaluationPort:evaluationPort(),
+        tempo:true
+      })
+    });
     publish = http.publish;
     scheduler.start();
     const address = http.server.address();
-    console.log('Viki / 时伴（Tempo）已启动：http://127.0.0.1:' + (typeof address === 'object' ? address?.port : port) + '/tempo');
+    console.log('时伴（Tempo）已启动：http://127.0.0.1:' + (typeof address === 'object' ? address?.port : port) + '/');
     void http.recover().catch(() => console.error('仍有待恢复的发言，请在页面核对任务状态'));
     async function stop() {
       scheduler.stop();
@@ -96,5 +107,5 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
     let closing=false;
     async function stop(){if(!closing){closing=true;await review?.stop();await app.stop();process.exit(0);}}
     process.once('SIGINT',stop);process.once('SIGTERM',stop);
-  }).catch(e=>{console.error(e.code==='EADDRINUSE'?'端口已被使用，请打开已有的 Viki 页面或通过 PORT 配置其他端口。':'Viki 启动失败：'+e.message);process.exitCode=1;});
+  }).catch(e=>{console.error(e.code==='EADDRINUSE'?'端口已被使用，请打开已有的时伴页面或通过 PORT 配置其他端口。':'时伴启动失败：'+e.message);process.exitCode=1;});
 }

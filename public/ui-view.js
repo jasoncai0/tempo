@@ -79,7 +79,7 @@ function messageContent(message) {
 export function messageRow(message) {
   const user = message.role === 'user'
   return element('article',user ? 'message user' : 'message',
-    element('div','message-head',element('b','',user ? '你' : 'Viki'), dateLabel(message.createdAt,true)),
+    element('div','message-head',element('b','',user ? '你' : '时伴'), dateLabel(message.createdAt,true)),
     element('div','message-text',...messageContent(message)))
 }
 const statuses = {
