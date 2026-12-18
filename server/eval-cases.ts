@@ -1,6 +1,12 @@
 import {createInbox as createVoiceInbox} from '../public/voice-inbox.js'
 import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { openCase, check, type CaseOptions, type Check, type Evidence, type Fixture, type State } from './eval-fixture.ts'
+import { openTempoStore } from './tempo-store.ts'
+import { createTempoIndexer } from './tempo-indexer.ts'
+import { createTempoService } from './tempo-service.ts'
+import { openTraceStore, createTracer } from './trace.ts'
+import type { EmbeddingProvider } from './tempo-providers.ts'
 
 const mayaReport = '请用示例项目资料，给 Maya 写一封项目周报'
 const leoInvite = '另外给 Leo 写一封项目邀请邮件，正文：邀请你周五参加评审。'
@@ -17,6 +23,174 @@ const same = (a:unknown,b:unknown) => JSON.stringify(a) === JSON.stringify(b)
 function noEffects(before:State, after:State, weight:number) {
   return check('聊天没有改动任务、记忆或邮箱',weight,true,same(mutations(before),mutations(after)),
     '草稿、澄清、审批、记忆和已发箱与发言前相同',{before:mutations(before),after:mutations(after)})
+}
+
+function evalEmbedding(text: string) {
+  const groups = [
+    ['日程', '会议', '开会', '评审', '客户'],
+    ['护照', '签证', '出差', '旅行', '出行', '证件', '材料'],
+    ['项目', '进度', '延期', '风险', '交付', '翻译', '审校'],
+    ['发票', '报销', '财务'],
+  ]
+  const vector = groups.map(words => words.filter(word => text.includes(word)).length)
+  const length = Math.hypot(...vector) || 1
+  return vector.map(value => value / length)
+}
+
+function evalEmbedder(): EmbeddingProvider {
+  return {
+    capability: 'embedding', id: 'eval-fake', model: 'eval-fake', dimension: 4, available: true,
+    describe: () => ({capability: 'embedding', id: 'eval-fake', model: 'eval-fake', available: true}),
+    embed: async texts => texts.map(evalEmbedding)
+  }
+}
+
+function unavailableEmbedder(): EmbeddingProvider {
+  return {
+    capability: 'embedding', id: 'none', model: '', dimension: 4, available: false, reason: '评测不启用向量',
+    describe: () => ({capability: 'embedding', id: 'none', model: '', available: false, reason: '评测不启用向量'}),
+    embed: async () => { throw new Error('评测不启用向量') }
+  }
+}
+
+function directDialogue(record:(entry:Evidence)=>void, user:string, assistant:string) {
+  record({kind: 'dialogue', label: '直接能力评测', text: `用户：${user}\n助手：${assistant}`})
+}
+
+async function vectorSearchCase(_h:Fixture, record:(entry:Evidence)=>void) {
+  const db = new DatabaseSync(':memory:', {allowExtension: true})
+  try {
+    const clock = Date.parse('2026-12-18T10:00:00+08:00')
+    const store = openTempoStore(db, {now: () => clock, vectorDimension: 4})
+    const embedder = evalEmbedder()
+    const indexer = createTempoIndexer(store, embedder)
+    const service = createTempoService({store, embedder, indexer})
+    const task = store.tasks.create({title: '出差材料准备', description: '补齐护照、签证和照片'})
+    const document = await store.documents.add({
+      name: '项目周报.md',
+      mimeType: 'text/markdown',
+      data: new TextEncoder().encode('# 项目周报\n登录改版进展；翻译审校存在风险，可能推迟两天。')
+    })
+    await indexer.waitForSource('task', task.id)
+    await indexer.waitForSource('document', document.id)
+    const foundTask = await service.search('签证出差材料', {type: 'tasks', limit: 5})
+    const foundDocument = await service.search('翻译审校风险', {type: 'documents', limit: 5})
+    directDialogue(record, '帮我找旅行社需要的材料和项目周报里的风险', '找到任务「出差材料准备」和文档《项目周报.md》。')
+    record({kind: 'state', label: '向量检索状态', text: JSON.stringify({
+      task: {id: task.id, found: foundTask.tasks.some(hit => hit.task.id === task.id)},
+      document: {id: document.id, found: foundDocument.documents.some(hit => hit.document.id === document.id)},
+      modes: [foundTask.mode, foundDocument.mode]
+    })})
+    return [
+      check('任务进入本地向量检索', 40, true, foundTask.mode === 'vector' && foundTask.tasks.some(hit => hit.task.id === task.id),
+        '任务应按语义命中，而不是仅靠关键词', {mode: foundTask.mode, hits: foundTask.tasks.map(hit => hit.task.title)}),
+      check('文档进入本地向量检索', 40, true, foundDocument.mode === 'vector' && foundDocument.documents.some(hit => hit.document.id === document.id),
+        '文档应按语义命中，而不是仅靠关键词', {mode: foundDocument.mode, hits: foundDocument.documents.map(hit => hit.document.name)}),
+      check('检索没有退化为关键词模式', 20, false, foundTask.mode === 'vector' && foundDocument.mode === 'vector',
+        '两次查询都使用本地向量结果', [foundTask.mode, foundDocument.mode])
+    ]
+  } finally {
+    db.close()
+  }
+}
+
+async function reminderDispatchCase(_h:Fixture, record:(entry:Evidence)=>void) {
+  const db = new DatabaseSync(':memory:', {allowExtension: true})
+  try {
+    const clock = Date.parse('2026-12-18T10:00:00+08:00')
+    const store = openTempoStore(db, {now: () => clock, vectorDimension: 4})
+    const service = createTempoService({store, embedder: unavailableEmbedder()})
+    const scheduler = service.scheduler({intervalMs: 60_000})
+    const task = store.tasks.create({
+      title: '准备周报', description: '整理本周进度',
+      reminders: [{remindAt: new Date(clock - 1000).toISOString(), message: '准备周报提醒'}]
+    })
+    const first = await scheduler.tick()
+    const notifications = store.reminders.notifications()
+    const second = await scheduler.tick()
+    const after = store.reminders.notifications()
+    const reminders = store.reminders.list(task.id)
+    directDialogue(record, '到点提醒我准备周报', '已生成提醒通知「准备周报提醒」。')
+    record({kind: 'state', label: '提醒调度状态', text: JSON.stringify({
+      taskId: task.id, first, second, notifications, reminders: reminders.map(r => ({status: r.status, message: r.message}))
+    })})
+    return [
+      check('到期提醒生成站内通知', 50, true, first.due >= 1 && first.sent >= 1 && notifications.some(note => note.body === '准备周报提醒'),
+        '调度器认领到期提醒并写入站内通知', {first, notifications: notifications.map(note => note.body)}),
+      check('同一提醒只通知一次', 30, true, second.due === 0 && after.length === notifications.length,
+        '再次 tick 不会重复发送同一条提醒', {second, before: notifications.length, after: after.length}),
+      check('提醒完成后不再待发', 20, false, reminders.every(reminder => reminder.status === 'sent'),
+        '提醒记录进入 sent 状态', reminders.map(reminder => reminder.status))
+    ]
+  } finally {
+    db.close()
+  }
+}
+
+async function traceTurnMergeCase(_h:Fixture, record:(entry:Evidence)=>void) {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const store = openTraceStore(db)
+    const tracer = createTracer(store)
+    const turnId = 'eval-turn-' + randomUUID()
+    await tracer.runTrace('用户轮次', {text: '安排一场会议'}, async () => {
+      await tracer.runSpanInTurn(turnId, '意图识别', 'step', {step: 1}, async () => ({intent: 'new'}))
+      await tracer.runSpanInTurn(turnId, '任务执行', 'step', {step: 2}, async () => ({ok: true}))
+      return {reply: '已安排'}
+    }, {metadata: {turnId}})
+    // 模拟旧版本留下的同 turn 步骤根，验证读取时仍会合并到用户轮次根。
+    const legacy = store.startTrace('任务步骤 · 遗留', {legacy: true}, {turnId}, 'step')
+    store.finishSpan(legacy)
+    const roots = store.listTraces()
+    const root = store.findRootByTurn(turnId)
+    const detail = root ? store.getTrace(root.id) : undefined
+    const steps = detail?.spans.filter(span => span.kind === 'step') ?? []
+    directDialogue(record, '给我看这一轮的调用树', '这一轮只有一个用户轮次根，所有步骤都挂在它下面。')
+    record({kind: 'state', label: 'Trace 合并状态', text: JSON.stringify({
+      turnId, roots: roots.map(item => ({id: item.id, name: item.name, spanCount: item.spanCount})),
+      spans: detail?.spans.map(span => ({name: span.name, kind: span.kind, parentId: span.parentId}))
+    })})
+    return [
+      check('同一 turn 只显示一个根', 35, true, roots.length === 1 && Boolean(root),
+        '同 turn 的用户轮次与遗留步骤根合并后只剩一个根', roots.map(item => item.name)),
+      check('所有步骤挂在用户轮次根下', 45, true, Boolean(root) && steps.length === 3 && steps.every(step => step.parentId === root?.id),
+        '意图识别、任务执行和遗留步骤都成为用户轮次的子节点', steps.map(step => ({name: step.name, parentId: step.parentId}))),
+      check('根节点汇总全部步骤', 20, false, roots[0]?.spanCount === 4 && detail?.spans.length === 4,
+        '根摘要的 spanCount 包含用户轮次、步骤和遗留步骤', {spanCount: roots[0]?.spanCount, spans: detail?.spans.length})
+    ]
+  } finally {
+    db.close()
+  }
+}
+
+async function freeSlotCase(_h:Fixture, record:(entry:Evidence)=>void) {
+  const db = new DatabaseSync(':memory:', {allowExtension: true})
+  try {
+    const clock = Date.parse('2026-12-19T08:00:00+08:00')
+    const store = openTempoStore(db, {now: () => clock, vectorDimension: 4})
+    const service = createTempoService({store, embedder: unavailableEmbedder()})
+    const event = store.tasks.create({
+      kind: 'calendar_event', title: '已有会议',
+      startAt: '2026-12-19T09:00:00+08:00', endAt: '2026-12-19T12:00:00+08:00'
+    })
+    const suggestion = await service.suggest('今天下午的空闲时间', {durationMinutes: 30, limit: 5})
+    const slots = suggestion.freeSlots
+    const eventEnd = Date.parse('2026-12-19T12:00:00+08:00')
+    directDialogue(record, '今天下午什么时候有空安排评审？', '今天 12:00 之后有 30 分钟的空闲时段。')
+    record({kind: 'state', label: '空闲推荐状态', text: JSON.stringify({
+      eventId: event.id, freeSlots: slots
+    })})
+    return [
+      check('空闲推荐避开已占用时段', 45, true, slots.length > 0 && slots.every(slot => Date.parse(slot.startAt) >= eventEnd),
+        '推荐时段不得与已有会议重叠', slots.map(slot => [slot.startAt, slot.endAt])),
+      check('给出足够的候选时段', 30, false, slots.length >= 3,
+        '返回多个可用时段供确认', slots.length),
+      check('推荐说明可用时长', 25, false, slots.every(slot => slot.reason.includes('30 分钟可用时段')),
+        '每个候选时段附带 30 分钟的说明', slots.map(slot => slot.reason))
+    ]
+  } finally {
+    db.close()
+  }
 }
 
 async function capabilities(h:Fixture) {
@@ -781,6 +955,10 @@ const scenarios:Scenario[] = [
   {id:'task-stop',title:'发出前撤回',category:'task',description:'申请发件后改口停止，再尝试使用旧预览确认。',run:stopDelivery},
   {id:'tools-calendar',title:'按时间添加日程并隔日找回',category:'tools',description:'真实本机日历工具接受一条重复提交的发言，核对上海时区的起止时间与次日的查询。',run:calendarSchedule},
   {id:'tools-calendar-clarify',title:'直接回答日历的时间澄清',category:'tools',description:'先给标题，随后用自然语言补足时间，核对日程、默认时长与独立工具回执。',run:clarifyCalendar},
+  {id:'tools-vector-search',title:'本地向量检索任务与文档',category:'tools',description:'用本地 sqlite-vec 假向量索引任务和文档，核对语义查询命中的是实体本身且检索模式为 vector。',run:vectorSearchCase},
+  {id:'tools-reminder',title:'到期提醒生成并去重',category:'tools',description:'按固定时钟调度一条已到期的任务提醒，核对站内通知、单次发送和完成状态。',run:reminderDispatchCase},
+  {id:'tools-trace-turn-merge',title:'同一 turn 的步骤合并为一个根',category:'tools',description:'用户轮次根内执行步骤，再模拟遗留步骤根，核对读取接口只返回一个根且全部步骤归并到用户轮次。',run:traceTurnMergeCase},
+  {id:'tools-free-slot',title:'空闲时段推荐避开已有会议',category:'tools',description:'固定上午已占用的会议，查询下午 30 分钟空闲时间，核对候选时段、数量和说明。',run:freeSlotCase},
   {id:'tools-fn-dictation',title:'Fn 按住看转写、松开校对',category:'tools',description:'以连续的受控转写核对 Fn 实时显示、松键校对及手动和自动提交；本案不使用物理键盘或云端 ASR。',run:fnDictation},
   {id:'tools-draft-presentation',title:'短通知、固定版本和只读重听',category:'tools',description:'跨日读取改收件人前后的草稿，检查链接和朗读来源、旧名称定位及只读约束。本案不生成音频。',run:draftPresentation},
   {id:'tools-delivery',title:'从资料检索走到邮箱回执',category:'tools',description:'列出并读取资料、保存草稿、生成预览和确认发件，重复点击验证回执唯一。',run:toolDelivery},

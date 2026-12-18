@@ -150,6 +150,21 @@ node tests/browser.e2e.mjs
 
 Ask User 卡片位置验收使用 `npm run test:browser:ask`，覆盖卡片位于全局对话输入框上方、不在任务面板内，以及窄屏布局。
 
+## 评测与准出
+
+评测后台随主服务启动，默认地址是 [http://127.0.0.1:4318/eval](http://127.0.0.1:4318/eval)。当前共有 31 个 Case，其中本次新增 4 个工具 Case：`tools-vector-search`、`tools-reminder`、`tools-trace-turn-merge`、`tools-free-slot`。
+
+`live` 模式使用服务端已配置的语言模型 Provider（DeepSeek、OpenAI、火山或 OpenAI 兼容），`baseline` 模式使用确定性规则基线。发布前以 `live` 模式运行全部 Case，全部 `passed` 且没有 `criticalFailure` 才能准出；`baseline` 结果用于诊断规则路径。接口：
+
+```sh
+curl http://127.0.0.1:4318/api/eval/catalog
+curl -X POST http://127.0.0.1:4318/api/eval/runs \
+  -H 'Content-Type: application/json' -d '{"mode":"live"}'
+curl http://127.0.0.1:4318/api/eval/runs/<runId>
+```
+
+项目级准出规则及仅影响本仓库的范围说明见 [AGENTS.md](./AGENTS.md)。
+
 ## 原有能力（保留）
 
 ### 语音和邮件

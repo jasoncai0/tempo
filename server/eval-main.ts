@@ -7,6 +7,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url'
 import {createEvaluation} from './evaluation.ts'
 import {createDecisionModel} from './model.ts'
 import {fail,json,localRequestURL} from './http.ts'
+import {createProviderRegistry, type LlmProvider} from './tempo-providers.ts'
 
 const pages = new Map([
   ['/', 'eval.html'], ['/eval', 'eval.html'], ['/eval.html', 'eval.html'],
@@ -20,8 +21,8 @@ export function evaluationPort() {
 export async function startEvaluationServer({
   port=evaluationPort(), assistantPort=Number(process.env.PORT || 4317),
   dbFile=process.env.VIKI_EVAL_DB || fileURLToPath(new URL('../data/viki-evaluations.sqlite',import.meta.url)),
-  apiKey=process.env.OPENAI_API_KEY || ''
-}={}) {
+  apiKey, provider
+}:{port?:number; assistantPort?:number; dbFile?:string; apiKey?:string; provider?:LlmProvider}={}) {
   const server=createServer()
   // Only the process owning the listener may open and recover its evaluation ledger.
   await new Promise<void>((ok,bad)=>{
@@ -33,8 +34,16 @@ export async function startEvaluationServer({
     if(dbFile!==':memory:') mkdirSync(dirname(resolve(dbFile)),{recursive:true,mode:0o700})
     db=new DatabaseSync(dbFile)
     db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON')
-    const modelName=process.env.VIKI_MODEL || 'gpt-4.1-mini'
-    const evaluation=createEvaluation({db,createModel:()=>createDecisionModel({apiKey,model:modelName}),modelName,liveAvailable:!!apiKey})
+    // 显式传入 apiKey 时保留旧 OpenAI 入口；否则跟随服务端 Provider 配置，
+    // 这样 DeepSeek/火山等供应商也能真实执行 live 评测。
+    const configuredProvider=provider ?? (apiKey===undefined ? createProviderRegistry(process.env).llm : undefined)
+    const modelName=configuredProvider?.model || process.env.VIKI_MODEL || 'gpt-4.1-mini'
+    const evaluation=createEvaluation({
+      db,
+      createModel:()=>createDecisionModel(configuredProvider ? {provider:configuredProvider} : {apiKey,model:modelName}),
+      modelName,
+      liveAvailable:configuredProvider ? configuredProvider.available : Boolean(apiKey)
+    })
     server.on('request',async(req,res)=>{
       res.setHeader('X-Content-Type-Options','nosniff')
       res.setHeader('X-Frame-Options','DENY')
