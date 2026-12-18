@@ -1,6 +1,7 @@
 import type {TempoIndexer} from './tempo-indexer.ts'
 import type {EmbeddingProvider, LlmMessage, LlmProvider, LlmTool} from './tempo-providers.ts'
 import type {DocumentRecord, Task, TempoStore, TaskReminder} from './tempo-store.ts'
+import type {Tracer} from './trace.ts'
 
 type SearchType = 'all' | 'tasks' | 'documents'
 type TaskHit = {task: Task; score: number; snippet: string}
@@ -225,8 +226,9 @@ export function createTempoService(options: {
   embedder: EmbeddingProvider
   indexer?: TempoIndexer
   llm?: LlmProvider
+  trace?: Tracer
 }) {
-  const {store, embedder, indexer, llm} = options
+  const {store, embedder, indexer, llm, trace:tracer} = options
 
   async function vectorSearch(query: string, type: SearchType, kind: string | undefined, limit: number): Promise<TempoSearchResult> {
     if (indexer && embedder.available) {
@@ -420,6 +422,14 @@ export function createTempoService(options: {
   }
 
   async function assistant(input: string, history: Array<{role: 'user' | 'assistant'; content: string}> = []) {
+    if (!tracer) return assistantCore(input, history)
+    return tracer.runTrace(`助手问答 · ${snippet(input, 40)}`, {
+      message: input,
+      history: history.slice(-20),
+    }, () => assistantCore(input, history), {metadata: {historyCount: history.length, provider: llm?.id, model: llm?.model}})
+  }
+
+  async function assistantCore(input: string, history: Array<{role: 'user' | 'assistant'; content: string}> = []) {
     const message = input.trim()
     if (!message) searchFail('消息不能为空')
     if (message.length > 4000) searchFail('消息不能超过 4000 字')
@@ -452,7 +462,10 @@ export function createTempoService(options: {
         let outcome: any
         try {
           args = parseJsonArgs(call.function.arguments)
-          outcome = await runTool(call.function.name, args)
+          const executeTool = () => runTool(call.function.name, args)
+          outcome = tracer
+            ? await tracer.runSpan(`工具 ${call.function.name}`, 'tool', {name: call.function.name, arguments: args}, executeTool, {metadata: {round}})
+            : await executeTool()
         } catch (error: any) {
           args = {}
           outcome = {ok: false, error: error?.message || '工具参数无效'}

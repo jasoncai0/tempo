@@ -4,13 +4,13 @@ import { createVoice } from './voice.js'
 import { approvalAvailability, createReplyCursor, createSpeechPlayer, createVoiceSubmitter, isDraftSpeech, playDraftSpeech } from './ui-state.js'
 import {
   element, icon, button, canConfirmDraft, emptyView, messageRow, taskRow, approvalCard, questionCard,
-  historyRow, workspaceFileRow, mailEntry, memoryEntry, traceRow, calendarView
+  historyRow, workspaceFileRow, mailEntry, memoryEntry, calendarView, traceRow, dateLabel
 } from './ui-view.js'
 
 const $ = id => document.getElementById(id)
 const input = $('message-input')
 const dialog = $('tool-dialog')
-const empty = {sequence:-1,tasks:[],messages:[],approvals:[],questions:[],sent:[],history:[],memories:[],trace:[],calendarEvents:[]}
+const empty = {sequence:-1,tasks:[],messages:[],approvals:[],questions:[],sent:[],history:[],memories:[],trace:[],traceVersion:'',calendarEvents:[]}
 let state = empty
 let online = false
 let connected = false
@@ -41,6 +41,11 @@ let historyEngineSource = ''
 let historyTempoSource = ''
 let tempoSearch = null
 let tempoEditing = null
+let traceList = {loaded:false,loading:false,items:[],revision:'',error:'',selectedId:null,detail:null}
+let traceSelectedSpan = null
+let traceExpanded = new Set()
+let traceRefreshTimer
+let traceFetchSeq = 0
 let editingMemory = null
 let confirmingForget = null
 const questionDrafts = new Map()
@@ -397,6 +402,7 @@ function applyState(fresh) {
   if (!fresh || !Array.isArray(fresh.messages) || (fresh.sequence ?? 0)<state.sequence) return
   const previous=state
   state={...empty,...fresh}
+  const traceChanged=Boolean(state.traceVersion && state.traceVersion!==previous.traceVersion)
   if (recoveredTyped && state.messages.some(m=>m.id===typedRetry?.payload.id && m.delivery==='done')) {
     if (retryInComposer) clearComposer()
     resetTypedRetry()
@@ -428,6 +434,7 @@ function applyState(fresh) {
   $('mail-count').textContent=String(state.sent.length)
   $('mail-count').hidden=!state.sent.length
   draftView.update(state)
+  if (panel?.kind==='trace' && traceChanged) scheduleTraceRefresh()
   if (panel) renderPanel()
   player.update(state,queue)
 }
@@ -1189,6 +1196,170 @@ for (const btn of document.querySelectorAll('[data-example]')) btn.onclick=()=>{
   input.focus()
 }
 
+function traceDuration(ms) {
+  if (ms == null || !Number.isFinite(Number(ms))) return ''
+  const value=Number(ms)
+  return value<1000 ? Math.round(value)+' ms' : (value/1000).toFixed(value<10000?2:1)+' s'
+}
+function traceStatusLabel(status) {
+  return ({running:'进行中',ok:'已完成',error:'失败'})[status] || status || '未知'
+}
+function traceJsonText(value) {
+  if (value === null || value === undefined || value === '') return '（空）'
+  return typeof value === 'string' ? value : JSON.stringify(value,null,2)
+}
+function traceRootButton(item) {
+  const node=element('button','trace-root'+(item.id===traceList.selectedId?' selected':''),
+    element('span','trace-root-line',element('span','trace-dot '+item.status),element('span','trace-root-name',item.name)),
+    element('span','trace-root-meta',[dateLabel(item.startedAt,true),traceDuration(item.durationMs),item.spanCount+' 个节点'].filter(Boolean).join(' · ')))
+  node.type='button'
+  node.setAttribute('aria-pressed',item.id===traceList.selectedId ? 'true' : 'false')
+  node.onclick=()=>{ void selectTrace(item.id) }
+  return node
+}
+function traceDetailPane(span) {
+  if (!span) return emptyView('选择一个节点','点击左侧调用树中的节点查看输入、输出和错误。')
+  const meta=[
+    ['类型',span.kind],
+    ['状态',traceStatusLabel(span.status)],
+    ['耗时',traceDuration(span.durationMs) || '—'],
+    ['开始',tempoDateTime(span.startedAt)],
+    ['结束',span.endedAt ? tempoDateTime(span.endedAt) : '—'],
+    ['Span ID',span.id],
+    ['Parent ID',span.parentId || '根节点']
+  ].filter(row=>row[1])
+  function field(label,value) {
+    const pre=element('pre','trace-json',traceJsonText(value))
+    return element('section','trace-field',element('h4','',label),pre)
+  }
+  return element('div','trace-detail-content',
+    element('h3','trace-detail-title',span.name),
+    element('dl','trace-meta',...meta.flatMap(([key,value])=>[
+      element('dt','',key),element('dd','',value)
+    ])),
+    field('输入',span.input),
+    span.error ? element('section','trace-field',element('h4','','错误'),element('pre','trace-json trace-error-text',span.error)) : null,
+    field('输出',span.output),
+    field('元数据',span.metadata)
+  )
+}
+function traceTreeNode(span, childrenByParent, depth) {
+  const children=childrenByParent.get(span.id) || []
+  const row=element('div','trace-node-row'+(span.id===traceSelectedSpan?' selected':'')+(span.status==='error'?' error':''))
+  row.style.paddingLeft=(depth*16+4)+'px'
+  const toggle=document.createElement('button')
+  toggle.type='button'
+  toggle.className='trace-toggle'+(traceExpanded.has(span.id)?' open':'')
+  toggle.disabled=!children.length
+  if(children.length){
+    toggle.setAttribute('aria-label',traceExpanded.has(span.id)?'折叠节点':'展开节点')
+    toggle.append(icon('right'))
+    toggle.onclick=()=>{
+      if(traceExpanded.has(span.id)) traceExpanded.delete(span.id)
+      else traceExpanded.add(span.id)
+      rerenderTracePanel()
+    }
+  }
+  const label=element('button','trace-label',
+    element('span','trace-dot '+span.status),
+    element('span','trace-name',span.name),
+    element('span','trace-duration',traceDuration(span.durationMs)))
+  label.type='button'
+  label.setAttribute('aria-label',`${span.name}，${traceStatusLabel(span.status)}`)
+  label.onclick=()=>{ traceSelectedSpan=span.id; rerenderTracePanel() }
+  row.append(toggle,label)
+  const node=element('div','trace-node',row)
+  if(children.length && traceExpanded.has(span.id))
+    for(const child of children) node.append(traceTreeNode(child,childrenByParent,depth+1))
+  return node
+}
+function tracePanelView() {
+  const error=traceList.error ? element('p','trace-error',traceList.error) : null
+  const events=[...state.trace].reverse()
+  const eventSection=element('section','trace-events',
+    element('h3','trace-heading','事件记录'),
+    ...(events.length ? events.map(traceRow) : [element('div','trace-message','暂无事件记录。')]))
+  if(!traceList.loaded) return element('div','trace-panel',element('div','trace-message','正在读取执行记录…'))
+  if(!traceList.items.length) return element('div','trace-panel',
+    element('section','trace-left',error,emptyView('暂无调用记录','提交发言或运行助手后，会在这里按调用树显示模型、工具和语音链路。')),
+    element('section','trace-right',eventSection))
+  const rootList=element('div','trace-root-list',...traceList.items.map(traceRootButton))
+  const left=element('section','trace-left',
+    error,
+    element('h3','trace-heading','追踪目录'),rootList,
+    element('h3','trace-heading','调用树'))
+  const right=element('section','trace-right')
+  const detail=traceList.detail
+  if(detail){
+    const childrenByParent=new Map()
+    for(const span of detail.spans){
+      const parent=span.parentId || ''
+      if(!childrenByParent.has(parent))childrenByParent.set(parent,[])
+      childrenByParent.get(parent).push(span)
+    }
+    const root=detail.spans.find(span=>!span.parentId) || detail.spans[0]
+    if(root) left.append(traceTreeNode(root,childrenByParent,0))
+    const selected=detail.spans.find(span=>span.id===traceSelectedSpan) || detail.trace
+    right.append(traceDetailPane(selected),eventSection)
+    return element('div','trace-panel',left,right)
+  }
+  left.append(element('div','trace-message','正在读取调用树…'))
+  right.append(element('div','trace-message','正在读取节点详情…'),eventSection)
+  return element('div','trace-panel',left,right)
+}
+function rerenderTracePanel() {
+  rendered.delete('panel')
+  if(panel?.kind==='trace') renderPanel()
+}
+function scheduleTraceRefresh() {
+  clearTimeout(traceRefreshTimer)
+  traceRefreshTimer=setTimeout(()=>{ void refreshTraces() },250)
+}
+async function refreshTraces(selectId) {
+  const seq=++traceFetchSeq
+  traceList.loading=true
+  if(selectId) traceList.selectedId=selectId
+  try {
+    const data=await request('/api/traces?limit=50')
+    if(seq!==traceFetchSeq)return
+    const items=Array.isArray(data.traces) ? data.traces : []
+    let selectedId=traceList.selectedId
+    if(!selectedId || !items.some(item=>item.id===selectedId)) selectedId=items[0]?.id || null
+    const detail=selectedId ? await request('/api/traces/'+encodeURIComponent(selectedId)) : null
+    if(seq!==traceFetchSeq)return
+    const previousId=traceList.detail?.trace?.id
+    traceList.items=items
+    traceList.revision=data.revision || ''
+    traceList.selectedId=selectedId
+    traceList.detail=detail
+    traceList.error=''
+    traceList.loaded=true
+    if(!detail){traceSelectedSpan=null;traceExpanded=new Set()}
+    else if(previousId!==detail.trace.id){
+      traceSelectedSpan=detail.trace.id
+      traceExpanded=new Set(detail.spans.map(span=>span.id))
+    } else if(!detail.spans.some(span=>span.id===traceSelectedSpan)){
+      traceSelectedSpan=detail.trace.id
+    }
+  } catch(error) {
+    if(seq!==traceFetchSeq)return
+    traceList.error=error.message
+    traceList.loaded=true
+  } finally {
+    if(seq===traceFetchSeq){
+      traceList.loading=false
+      rerenderTracePanel()
+    }
+  }
+}
+async function selectTrace(id) {
+  traceList.selectedId=id
+  traceList.detail=null
+  traceSelectedSpan=null
+  rerenderTracePanel()
+  await refreshTraces(id)
+}
+
 const panelInfo={mail:['模拟邮箱','inbox'],calendar:['日历','calendar'],memory:['用户记忆','memory'],trace:['执行记录','activity'],history:['历史草稿','history'],providers:['供应商','sliders']}
 function openPanel(kind,id) {
   panel={kind,id}
@@ -1197,6 +1368,8 @@ function openPanel(kind,id) {
   confirmingForget=null
   if(kind==='calendar'){tempoEditing=null;tempoSearch=null}
   if(kind==='history'){historyFile=null;void refreshHistoryFiles()}
+  if(kind==='trace')void refreshTraces()
+  dialog.classList.toggle('trace-dialog',kind==='trace')
   renderPanel()
   if (!dialog.open) dialog.showModal()
   if(kind==='calendar'||kind==='providers')void refreshTempo(true,false)
@@ -1207,7 +1380,8 @@ function renderPanel() {
   const content=$('dialog-content')
   const source=kind==='history' ? historyFiles : {mail:state.sent,calendar:state.calendarEvents,memory:state.memories,trace:state.trace}[kind]
   const historyToken=kind==='history' ? [historyError,historyFile?.file?.path,historyFile?.file?.modifiedAt] : null
-  if (!changed('panel',[kind,id,source,historyToken,kind==='mail' && state.sendPermission,kind==='trace' && state.mockNextFailure,kind==='calendar' && [tempo,tempoSearch,tempoEditing],editingMemory,confirmingForget])) return
+  const traceToken=kind==='trace' ? [traceList.loaded,traceList.loading,traceList.error,traceList.selectedId,traceList.detail?.trace?.id,traceList.detail?.trace?.status,traceList.detail?.spans?.length,traceSelectedSpan,[...traceExpanded].sort()] : null
+  if (!changed('panel',[kind,id,source,historyToken,traceToken,kind==='mail' && state.sendPermission,kind==='trace' && state.mockNextFailure,kind==='calendar' && [tempo,tempoSearch,tempoEditing],editingMemory,confirmingForget])) return
   if (kind==='memory' && editingMemory && content.querySelector('[data-editing]')?.dataset.editing===editingMemory) return
   $('dialog-title').textContent=panelInfo[kind][0]
   $('dialog-icon').replaceChildren(icon(panelInfo[kind][1]))
@@ -1256,8 +1430,7 @@ function renderPanel() {
       fail.disabled=false
     })
     const controls=element('div','trace-controls',element('span','meta',armed ? '已预设故障：模拟邮箱将拒绝下一次投递。' : '下一次模拟邮箱投递未预设拒绝。'),fail)
-    const rows=[...source].reverse().map(traceRow)
-    keepDetails(content,[controls,...(rows.length ? rows : [emptyView('暂无执行记录','提交发言后可查看步骤与工具回执。')])])
+    content.replaceChildren(controls,tracePanelView())
   } else {
     const rows=[...source].reverse().map(item=>{
       if (item.id===editingMemory) {
@@ -1295,6 +1468,7 @@ dialog.addEventListener('cancel',event=>{
   if (draftView.close()) event.preventDefault()
 })
 dialog.addEventListener('close',()=>{
+  dialog.classList.remove('trace-dialog')
   if (!dialog.open) { panel=null;editingMemory=null;confirmingForget=null }
 })
 dialog.addEventListener('click',e=>{

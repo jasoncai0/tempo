@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 import type {createInbox} from './inbox.ts';
 import {createFnHotkey} from './fn-hotkey.ts';
 import {validRevision} from './draft-presentation.ts';
+import type {TraceStore} from './trace.ts';
 
 type Snapshot = Record<string, any>;
 type Input = Record<string, any>;
@@ -17,6 +18,7 @@ type Engine = {
   disconnect: (id?:string,scope?:'voice'|'page'|'last-page') => unknown;
   recordVoice?: (event:Input)=>unknown;
   readDraftVersion?:(taskId:string,revision:number)=>unknown;
+  traces?: TraceStore;
 };
 type HttpOptions = {
   fnHotkey?:ReturnType<typeof createFnHotkey>;
@@ -90,7 +92,7 @@ export function createDemoHttp({engine,handleVoice,fnHotkey=createFnHotkey(repor
   }
   function snapshot(){
     const state=engine.snapshot();
-    return {...state,guarded:Boolean(state.guarded || inbox?.hasPending() || workingInputs || [...guards.values()].some(g=>g.active)),runtime:runtime()};
+    return {...state,traceVersion:engine.traces?.revision(),guarded:Boolean(state.guarded || inbox?.hasPending() || workingInputs || [...guards.values()].some(g=>g.active)),runtime:runtime()};
   }
   function forPage(state:Snapshot,id?:string){
     return id&&engine.sendContextFor?{...state,sendContextId:engine.sendContextFor(id)}:state;
@@ -126,6 +128,23 @@ export function createDemoHttp({engine,handleVoice,fnHotkey=createFnHotkey(repor
       if(path.startsWith('/api/tempo/') && tempo && await tempo.handle(req,res,path,url)) return;
       if(req.method==='GET' && path==='/api/health') return json(res,200,{ok:true,app:'viki'});
       if(req.method==='GET' && path==='/api/state') return json(res,200,forPage(snapshot(),url.searchParams.get('clientId')||''));
+      if(path.startsWith('/api/traces')){
+        if(!engine.traces)fail(404,'追踪记录不可用');
+        if(req.method==='GET' && path==='/api/traces'){
+          return json(res,200,{traces:engine.traces.listTraces({limit:Number(url.searchParams.get('limit'))||50}),revision:engine.traces.revision()});
+        }
+        const traceMatch=path.match(/^\/api\/traces\/([^/]+)$/);
+        if(traceMatch){
+          if(req.method!=='GET')fail(405,'此接口仅支持读取追踪记录');
+          let traceId:string;
+          try{traceId=decodeURIComponent(traceMatch[1]);}catch{fail(400,'追踪编号无效');}
+          if(!textValue(traceId,160))fail(400,'追踪编号无效');
+          const result=engine.traces.getTrace(traceId);
+          if(!result)fail(404,'未找到这条追踪记录');
+          return json(res,200,result);
+        }
+        fail(404,'接口不存在');
+      }
       const versionPath=path.match(/^\/api\/drafts\/([^/]+)\/versions\/([^/]+)$/);
       if(versionPath){
         if(req.method!=='GET')fail(405,'此接口仅支持读取草稿版本');

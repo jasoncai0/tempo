@@ -18,6 +18,7 @@ import {createTempoService} from './tempo-service.ts';
 import {createTempoHttp} from './tempo-api.ts';
 import {createWorkspaceFiles,resolveWorkspaceDirectory} from './workspace-files.ts';
 import {createWorkspaceDrafts} from './workspace-drafts.ts';
+import {createTracer,openTraceStore,tracedLlmProvider,tracedSttProvider,tracedTtsProvider} from './trace.ts';
 import {execFile} from 'node:child_process';
 
 function desktopNotifier(){
@@ -52,20 +53,28 @@ export async function startDemo({systemHotkey=false}={}){
     opened = db;
     db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000');
     const providers = createProviderRegistry(process.env);
-    const decide = createDecisionModel({provider:providers.llm});
     const inbox = createInbox(db);
     const delayMs = integer(process.env.VIKI_STEP_MS, 2800, 0, 120000);
     let publish = () => {};
+    const traces = openTraceStore(db, {onChange:()=>publish()});
+    const tracer = createTracer(traces);
+    const tracedProviders = {
+      ...providers,
+      llm:tracedLlmProvider(providers.llm, tracer),
+      stt:tracedSttProvider(providers.stt, tracer),
+      tts:tracedTtsProvider(providers.tts, tracer),
+    };
+    const decide = createDecisionModel({provider:tracedProviders.llm});
     const ephemeralWorkspace = !process.env.TEMPO_WORKSPACE_DIR && file === ':memory:';
     const workspaceDirectory = ephemeralWorkspace
       ? mkdtempSync(join(tmpdir(), 'tempo-workspace-'))
       : resolveWorkspaceDirectory();
     const workspaceFiles = createWorkspaceFiles(workspaceDirectory);
     let syncWorkspace = () => {};
-    const engine = createEngine({db, decide, emit:() => {publish(); syncWorkspace();}, delayMs});
-    const tempo = openTempoStore(db, {vectorDimension: providers.embedding.dimension});
-    const indexer = createTempoIndexer(tempo, providers.embedding);
-    const tempoService = createTempoService({store:tempo,embedder:providers.embedding,indexer,llm:providers.llm});
+    const engine = createEngine({db, decide, emit:() => {publish(); syncWorkspace();}, delayMs, trace:tracer});
+    const tempo = openTempoStore(db, {vectorDimension: tracedProviders.embedding.dimension});
+    const indexer = createTempoIndexer(tempo, tracedProviders.embedding);
+    const tempoService = createTempoService({store:tempo,embedder:tracedProviders.embedding,indexer,llm:tracedProviders.llm,trace:tracer});
     const scheduler = tempoService.scheduler({
       notify: desktopNotifier(),
       intervalMs: integer(process.env.TEMPO_SCHEDULER_MS, 15000, 1000, 3600000)
@@ -76,15 +85,15 @@ export async function startDemo({systemHotkey=false}={}){
       sync: () => workspaceDrafts.sync(),
       schedule: () => workspaceDrafts.schedule()
     };
-    const tempoHttp = createTempoHttp(tempoService, providers, {scheduler, workspace});
+    const tempoHttp = createTempoHttp(tempoService, tracedProviders, {scheduler, workspace});
     const http = createDemoHttp({
       engine, inbox, tempo:tempoHttp, server,
-      handleVoice:(req,res,path)=>handleVoice(req,res,path,{providers}),
+      handleVoice:(req,res,path)=>handleVoice(req,res,path,{providers:tracedProviders,trace:tracer}),
       fnHotkey:systemHotkey?createFnHotkey():undefined,
       runtime:()=>({
         ...decide.status(),
-        voiceConfigured:providers.stt.available,
-        providers:providers.describe(),
+        voiceConfigured:tracedProviders.stt.available,
+        providers:tracedProviders.describe(),
         evaluationPort:evaluationPort(),
         tempo:true
       })
@@ -107,7 +116,7 @@ export async function startDemo({systemHotkey=false}={}){
       db.close();
       if (ephemeralWorkspace) rmSync(workspaceDirectory, {recursive: true, force: true});
     }
-    return {...http, db, engine, tempo, tempoService, providers, scheduler, workspaceFiles, workspaceDrafts, workspaceDirectory, stop};
+    return {...http, db, engine, tempo, tempoService, providers:tracedProviders, scheduler, workspaceFiles, workspaceDrafts, workspaceDirectory, traces, stop};
   } catch(error) {
     opened?.close();
     server.close();

@@ -12,9 +12,10 @@ import {deliveryInquiry, deliveryReport, refusalExplanation, claimsDeliveryFailu
 import {draftContent, explicitAddition, explicitBodyReplacement, isContentAnswer, isTransferAction} from './draft-content.ts'
 import {openDraftDocuments,draftPresentation,readDraftRequest,draftDescription,matchDraftChoices} from './draft-presentation.ts'
 import {calendarRequest,calendarQuestion,calendarAnswer,eventTimes,calendarTimeRange,type CalendarPlan} from './calendar.ts'
+import {createTracer,openTraceStore,type Tracer} from './trace.ts'
 
 type Decision = (request:{kind:string;instructions:string;input:any})=>Promise<any>
-type Options = {db:DatabaseSync;decide?:Decision;emit?:()=>void;delayMs?:number;now?:()=>number;contextBudget?:number;approvalTtlMs?:number}
+type Options = {db:DatabaseSync;decide?:Decision;emit?:()=>void;delayMs?:number;now?:()=>number;contextBudget?:number;approvalTtlMs?:number;trace?:Tracer}
 function problem(message:string,status=409) {
   return Object.assign(new Error(message),{status,statusCode:status})
 }
@@ -28,7 +29,8 @@ const sending=(s:string)=>s==='submitting'||s==='verifying'
 const day=(d:Date)=>d.toLocaleDateString('sv-SE')
 const statuses:Record<string,string>={queued:'排队中',working:'正在整理资料',draft:'草稿就绪',awaiting_approval:'等待确认发送',awaiting_clarification:'等待澄清',submitting:'正在向模拟邮箱提交',verifying:'正在核实模拟邮箱的回执',sent:'已在模拟邮箱取得发送回执',failed:'发送或整理失败',cancelled:'已取消'}
 
-export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,contextBudget=4800,approvalTtlMs=300000}:Options) {
+export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,contextBudget=4800,approvalTtlMs=300000,trace}:Options) {
+  trace ||= createTracer(openTraceStore(db,{now}))
   let sendContextId=uid('send-context'),deliveryGate=()=>true,inputGeneration=0
   const pageSendContexts=new Map<string,string>()
   const sendContextFor=(clientId?:string)=>pageSendContexts.get(clientId||'')??sendContextId
@@ -935,29 +937,37 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       if(closed)return
       const message=userMessage(messageId)
       if(!message||message.delivery==='done')return
-      const route=await resolveRoute(message)
-      if(closed)return
-      try {
-        tx(()=>{
-          const current=userMessage(messageId)!
-          if(current.delivery==='done')return
-          event('turn.routed','已解析用户意图。',{turnId:current.id,intent:route.intent,inboxPriority:hint.priority,...versions})
-          apply(route,current.text,current.id)
-          save('message',{...userMessage(current.id),delivery:'done',intent:route.intent,processedAt:stamp()})
-          event('turn.completed','本轮发言已处理。',{turnId:current.id,openQuestions:pendingQuestions().length})
-          compact()
-        })
-      } catch(error:any) {
-        if(!(error.status>=400 && error.status<500))throw error
-        // The action transaction rolled back, but the user's turn received a
-        // definitive answer. Only an unfinished infrastructure failure needs replay.
-        tx(()=>{
-          save('message',{...userMessage(messageId),delivery:'done',intent:route.intent,outcome:'rejected',processedAt:stamp()})
-          say(error.message,{turnId:messageId})
-          event('turn.rejected','本轮请求无法在当前状态执行。',{turnId:messageId,intent:route.intent})
-        })
-      }
-      schedule()
+      return trace.runTrace(`用户轮次 · ${textValue(message.text,40)}`, {
+        turnId:messageId,
+        text:message.text,
+        mode:message.submitMode,
+        connectionId:message.connectionId,
+      }, async()=>{
+        const route=await resolveRoute(message)
+        if(closed)return {intent:route.intent,closed:true}
+        try {
+          tx(()=>{
+            const current=userMessage(messageId)!
+            if(current.delivery==='done')return
+            event('turn.routed','已解析用户意图。',{turnId:current.id,intent:route.intent,inboxPriority:hint.priority,...versions})
+            apply(route,current.text,current.id)
+            save('message',{...userMessage(current.id),delivery:'done',intent:route.intent,processedAt:stamp()})
+            event('turn.completed','本轮发言已处理。',{turnId:current.id,openQuestions:pendingQuestions().length})
+            compact()
+          })
+        } catch(error:any) {
+          if(!(error.status>=400 && error.status<500))throw error
+          // The action transaction rolled back, but the user's turn received a
+          // definitive answer. Only an unfinished infrastructure failure needs replay.
+          tx(()=>{
+            save('message',{...userMessage(messageId),delivery:'done',intent:route.intent,outcome:'rejected',processedAt:stamp()})
+            say(error.message,{turnId:messageId})
+            event('turn.rejected','本轮请求无法在当前状态执行。',{turnId:messageId,intent:route.intent})
+          })
+        }
+        schedule()
+        return {intent:route.intent,rejected:userMessage(messageId)?.outcome==='rejected'||undefined}
+      }, {metadata:{turnId:messageId,connectionId:message.connectionId,submitMode:message.submitMode}})
     }
     const work=turnQueue.add(hint,execute)
     inFlight.set(messageId,work)
@@ -1037,6 +1047,15 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     if(!closed)tx(()=>event('model.unavailable','模型'+(kind==='step'?'决策':'起草')+'暂不可用，本步使用示例规则。',details))
   }
   async function runStep(t:any) {
+    return trace.runSpanInTurn(t.turnId, `任务步骤 · ${textValue(t.subject,40)}`, 'step', {
+      taskId:t.id,
+      revision:t.revision,
+      subject:t.subject,
+      turnId:t.turnId,
+      status:t.status,
+    }, () => runStepCore(t), {metadata:{taskId:t.id,turnId:t.turnId}})
+  }
+  async function runStepCore(t:any) {
     const stepId=uid('step'), started=now(), details={...taskFacts(t),stepId}
     const expected=planner(t)
     const allowed=expected.action==='read_source'?t.documents.filter(d=>!t.sources.some(s=>s.id===d.id)).map(d=>d.id):[]
@@ -1065,26 +1084,29 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     tx(()=>{event('step.validated','已验证下一步的动作与参数。',{...details,action});event('action.before','开始执行邮件技能工具。',{...details,action})})
     await delay()
     if(closed)return
-    let observed:any
-    if(action==='list_sources')observed={listed:true}
-    if(action==='read_source') {
-      const doc=t.documents.find(d=>d.id===result.sourceId)
-      observed={document:doc}
-    }
-    if(action==='save_draft') {
-      const evidence=makeEvidence(t,t.sources)
-      let body=t.verbatimBody?evidence[0]:composeLocal(t,evidence)
-      if(decide && !t.verbatimBody) {
-        try {
-          const framing=draftFraming(t)
-          const proposal=await decide({kind:'compose',instructions:composePrompt,input:{recipient:t.recipient,subject:t.subject,requirement:t.requirement,scope:t.scope,detail:t.style,additions:t.additions,sourceExcerpts:t.excerpts,evidence,sourceRefs:t.sourceRefs,framing}})
-          const candidate=textValue(proposal?.body,10000)
-          const required=[...evidence,...t.excerpts,...t.additions]
-          if(groundedBody(candidate,required,framing,false))body=candidate
-        } catch {fallbackEvent('compose',details)}
+    const toolInput:any=action==='read_source'?{sourceId:result.sourceId}:action==='save_draft'?{taskId:t.id,revision:t.revision,subject:t.subject}:{taskId:t.id}
+    const observed:any=await trace.runSpan(`工具 ${action}`,'tool',toolInput,async()=>{
+      if(action==='list_sources')return {listed:true}
+      if(action==='read_source') {
+        const doc=t.documents.find(d=>d.id===result.sourceId)
+        return {document:doc}
       }
-      observed={body}
-    }
+      if(action==='save_draft') {
+        const evidence=makeEvidence(t,t.sources)
+        let body=t.verbatimBody?evidence[0]:composeLocal(t,evidence)
+        if(decide && !t.verbatimBody) {
+          try {
+            const framing=draftFraming(t)
+            const proposal=await decide({kind:'compose',instructions:composePrompt,input:{recipient:t.recipient,subject:t.subject,requirement:t.requirement,scope:t.scope,detail:t.style,additions:t.additions,sourceExcerpts:t.excerpts,evidence,sourceRefs:t.sourceRefs,framing}})
+            const candidate=textValue(proposal?.body,10000)
+            const required=[...evidence,...t.excerpts,...t.additions]
+            if(groundedBody(candidate,required,framing,false))body=candidate
+          } catch {fallbackEvent('compose',details)}
+        }
+        return {body}
+      }
+      return {}
+    },{metadata:{taskId:t.id,action,stepId}})
     if(closed)return
     curr=get('task',t.id)!
     tx(()=>{
@@ -1435,5 +1457,5 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   for(const op of all('operation').filter(o=>o.status==='submitting'||o.status==='verifying'))reconcile(op.id,true)
   for(const message of all('message').filter(m=>m.delivery==='pending'))enqueue(message.id)
   schedule()
-  return {snapshot,connect,sendContextFor,submit,act,disconnect,close,recordVoice,readDraftVersion:draftDocuments.read,setDeliveryGate(check:()=>boolean){deliveryGate=check}}
+  return {snapshot,connect,sendContextFor,submit,act,disconnect,close,recordVoice,readDraftVersion:draftDocuments.read,setDeliveryGate(check:()=>boolean){deliveryGate=check},traces:trace.store}
 }

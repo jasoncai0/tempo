@@ -257,7 +257,7 @@ export function createVoice({
       for(const part of speechParts(text)) {
         abort.signal.throwIfAborted();
         if (!part.trim()) continue;
-        const body=await request('/api/voice/speech',{text:part,format:'pcm',voice:details.voice || 'coral'},{signal:abort.signal,audio:true});
+        const body=await request('/api/voice/speech',{text:part,format:'pcm',voice:details.voice || 'coral',turnId},{signal:abort.signal,audio:true});
         if (!body) throw Error('未收到音频流。');
         const reader=body.getReader();
         let bytes=0;

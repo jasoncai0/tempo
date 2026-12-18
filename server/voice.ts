@@ -4,12 +4,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type {ProviderRegistry, SpeechToTextProvider} from './tempo-providers.ts';
+import type {Tracer} from './trace.ts';
 
 type VoiceEvent = {type:string; id?:string; text?:string};
 type AudioPacket = {id:string; audio?:string; end?:boolean};
 type ProviderEvent = {type:string; item_id?:string; delta?:string; transcript?:string; event_id?:string};
 type LocalTurn = {id:string; item?:string; text:string; committed:boolean};
-type VoiceOptions = {providers?: ProviderRegistry};
+type VoiceOptions = {providers?: ProviderRegistry; trace?: Tracer};
 const uid = /^[a-zA-Z0-9-]{1,80}$/;
 const api = 'https://api.openai.com/v1';
 const sessions = new Map<string, Awaited<ReturnType<typeof start>>>();
@@ -292,9 +293,12 @@ export async function handleVoice(req:IncomingMessage,res:ServerResponse,path:st
       sessions.set(session.id,session); json(res,201,{connectionId:session.id}); return true;
     }
     if (path==='/api/voice/speech' && req.method==='POST') {
-      const {text,format='mp3',voice}=await read(req,16000);
+      const {text,format='mp3',voice,turnId}=await read(req,16000);
       if (typeof text!=='string' || !text.trim() || text.length>2400) throw new VoiceError(400,'没有可播报的有效文字。');
       if (!['mp3','pcm'].includes(format)) throw new VoiceError(400,'不支持此音色或音频格式。');
+      if (turnId!==undefined && (typeof turnId!=='string' || !turnId || turnId.length>160)) throw new VoiceError(400,'语音轮次编号无效。');
+      const inTurn=<T>(fn:()=>Promise<T>|T):Promise<T> => turnId && options.trace
+        ? options.trace.runInTurn(turnId,fn) : Promise.resolve().then(fn);
       if (options.providers) {
         const tts=options.providers.tts;
         if (!tts || !tts.available) throw new VoiceError(503, tts?.reason || '尚未配置语音合成服务。');
@@ -305,7 +309,7 @@ export async function handleVoice(req:IncomingMessage,res:ServerResponse,path:st
           const abort=new AbortController();
           res.once('close',()=>abort.abort());
           let streamed;
-          try { streamed=await tts.streamSynthesize(text,{voice:selected,format,signal:abort.signal}); }
+          try { streamed=await inTurn(()=>tts.streamSynthesize!(text,{voice:selected,format,signal:abort.signal})); }
           catch(error) { throw providerError(error); }
           if (res.destroyed) { await streamed.audio.cancel().catch(()=>{}); return true; }
           const mime=format==='pcm'?'audio/pcm;rate=24000;channels=1':(streamed.mimeType || 'audio/mpeg');
@@ -314,7 +318,7 @@ export async function handleVoice(req:IncomingMessage,res:ServerResponse,path:st
           return true;
         }
         let result;
-        try { result=await tts.synthesize(text,{voice:selected,format}); }
+        try { result=await inTurn(()=>tts.synthesize(text,{voice:selected,format})); }
         catch(error) { throw providerError(error); }
         res.writeHead(200,{
           'Content-Type':format==='pcm'?'audio/pcm;rate=24000;channels=1':(result.mimeType || 'audio/mpeg'),

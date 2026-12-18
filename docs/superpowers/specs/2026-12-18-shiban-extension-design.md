@@ -695,6 +695,32 @@ flowchart LR
 
 以上决策已确认，开始实施。未确认的新增类型或外部集成不进入首版。
 
+## 15. 追加：本地调用链路追踪（2026-12-18）
+
+为方便排查“用户说了一句话后，路由、模型、任务步骤和工具到底做了什么”，在工作台内增加本地调用链，不接入外部 OTel 采集端，也不新增运行时依赖。
+
+已确认方案：
+
+1. 调用链和现有业务数据放在同一个 SQLite 文件中，表 `viki_trace_spans` 保存 trace、span、父子关系、类型、状态、起止时间、耗时、输入、输出、错误和元数据；按 trace ID、父节点和状态建索引。
+2. 新增 `server/trace.ts`，提供 `openTraceStore`、`createTracer`（基于 `AsyncLocalStorage` 的 `runTrace` / `runSpan`）、`runSpanInTurn` 和 `runInTurn`；再提供 `tracedLlmProvider`、`tracedSttProvider`、`tracedTtsProvider` 包装现有供应商，不改变供应商接口。
+3. 用户轮次通过 `runTrace` 建立根。路由/整理语言模型调用、任务步骤、工具调用、助手问答及其工具都是它的子 Span；后续步骤和语音请求通过 `turnId` 查找已有根，从而保持一条链路。TTS 的 HTTP 请求携带 `turnId`，STT/TTS 都写入语音 Span。
+4. 面板“执行记录”改为左侧根列表、右侧可展开折叠的调用树；点击节点显示状态、耗时、开始/结束、Span ID、Parent ID、输入、输出、错误和元数据。旧的事件列表保留在右侧下方。
+5. 敏感字段按键名脱敏，字符串中的 `Bearer` 和 `sk-` 形式密钥替换为 `[已脱敏]`；输入输出按 16,000 字符截断，错误按 4,000 字符截断；每个调用根最多保留 200 条。界面只展示数据，不提供密钥或外部上传入口。
+
+接口和数据：
+
+- `GET /api/traces?limit=50` 返回 `{traces, revision}`，供前端刷新根列表；
+- `GET /api/traces/:id` 返回 `{trace, spans}`，供前端渲染调用树和详情；
+- `/api/state` 增加只读 `traceVersion`，SSE 状态变化时前端据此刷新。
+
+测试：
+
+- 单元测试 `tests/trace.test.ts` 覆盖 Span 嵌套、脱敏截断、根/子节点、轮次关联和 TTS 归属；
+- `tests/voice-stream.test.js` 验证语音请求携带 `turnId`；
+- 浏览器测试 `tests/browser-trace.e2e.mjs` 验证根/调用树/节点详情/展开折叠/事件记录。
+
+边界：调用链只在本机 SQLite 中保存，不承诺跨进程采集、跨设备同步或长期归档；真实第三方供应商的耗时以请求进入适配器到返回为准。
+
 ## 参考
 
 - sqlite-vec 的 Node 示例（`node:sqlite` 需要开启扩展加载）：<https://github.com/asg017/sqlite-vec/blob/main/examples/simple-node2/demo.mjs>

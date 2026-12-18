@@ -59,7 +59,7 @@ test('playback-only mode streams the first samples before response end, preservi
   await h.voice.enablePlayback()
   const done=h.begin()
   await h.first
-  assert.deepEqual(h.sent,{text:'先听这句话。',format:'pcm',voice:'onyx'})
+  assert.deepEqual(h.sent,{text:'先听这句话。',format:'pcm',voice:'onyx',turnId:'a'})
   assert.deepEqual(h.events.map(e=>e.type),['voice.playback.start'])
   const data=h.nodes[0].buffer.getChannelData(0)
   assert.equal(data[0],-1);assert.equal(data[1],32767/32768)

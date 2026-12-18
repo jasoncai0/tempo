@@ -9,7 +9,8 @@
 - 任务的主动提醒、站内通知、延后和取消；任务和日程使用同一套广义任务模型；
 - 语言模型、Embedding、语音识别、语音合成支持可插拔供应商；
 - 工作台“供应商”面板显示当前配置和能力状态，并可直接打开火山语音 Key、方舟 Key 申请页面；
-- 保留原有语音、邮件起草、发送确认、模拟邮箱、记忆、执行记录和评测能力；
+- “执行记录”改为本地调用树：按用户轮次查看语言模型、任务步骤、工具、助手问答以及 STT/TTS 的耗时、输入、输出和错误，原有事件记录继续保留；
+- 保留原有语音、邮件起草、发送确认、模拟邮箱、记忆和评测能力；
 - “历史草稿”面板不再展示内置示例，而是读取用户工作区里的文档；邮件草稿、日程和任务会自动写成 Markdown 保存在 `时伴草稿/` 下。
 
 设计与验收说明见[时伴扩展设计](docs/superpowers/specs/2026-12-18-shiban-extension-design.md)。
@@ -40,7 +41,8 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 - **日历**：新任务和日程的统一入口，支持创建、编辑、完成、删除；顶部可搜索任务、日程和文档；下方显示提醒通知和知识库。
 - **供应商**：查看语言模型、向量、语音识别、语音合成的供应商、模型和不可用原因；页面提供火山语音和方舟的 Key 申请按钮。
 - **历史草稿**：侧栏显示用户工作区中的真实文档，点击后在工作窗口预览；默认目录为 `~/Documents/时伴工作区`，可用 `TEMPO_WORKSPACE_DIR` 指定其他目录。生成的文件在 `时伴草稿/` 下，邮件草稿、日程和任务变更后自动更新。
-- **模拟邮箱、记忆、执行记录、评测后台**：保留原有能力。
+- **执行记录**：左侧列出最近的调用根（用户轮次、任务步骤、助手问答），右侧显示可展开折叠的调用树、节点详情和原有事件记录。
+- **模拟邮箱、记忆、评测后台**：保留原有能力。
 
 语音入口默认按供应商配置开启；没有语音密钥时仍可正常使用文字、任务、日程和文档。
 
@@ -81,7 +83,7 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 
 ## 数据与接口
 
-业务数据默认在 `data/viki.sqlite`。任务和日程使用 `tasks`、`calendar_events`、`reminders`、`notifications`、`documents`、`document_chunks`、`chunks`、`vec_chunks` 等表；`vec_chunks` 由 `sqlite-vec` 管理。索引写入由持久化任务队列驱动，重启后会继续处理未完成的索引。
+业务数据默认在 `data/viki.sqlite`。任务和日程使用 `tasks`、`calendar_events`、`reminders`、`notifications`、`documents`、`document_chunks`、`chunks`、`vec_chunks` 等表；`vec_chunks` 由 `sqlite-vec` 管理。索引写入由持久化任务队列驱动，重启后会继续处理未完成的索引。调用链使用同库的 `viki_trace_spans` 表，不依赖外部采集服务；输入输出字段会脱敏密钥并按 16,000 字符截断，错误按 4,000 字符截断。
 
 历史草稿读取用户工作区中的文档，默认读取 `~/Documents/时伴工作区`；`TEMPO_WORKSPACE_DIR` 可指定另一个目录。服务会把邮件草稿、日程和广义任务自动写成 Markdown，放到工作区的 `时伴草稿/` 下，并用隐藏清单跟踪生成文件；任务或日程删除后，对应文件也会移除。扫描和预览会跳过 `node_modules`、`data`、`dist`、`coverage`、`.worktrees`、隐藏目录与隐藏文件、代码文件和符号链接；支持 `.md`、`.txt`、`.docx`、`.pdf` 的文字层。旧版本写入数据库的带 `example` 标记的演示草稿、记忆和示例事件会在启动时清理。
 
@@ -96,6 +98,13 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 - `POST /voice/transcribe`、`POST /voice/speech`
 - `GET /workspace-files`、`GET /workspace-files/content?path=...`（用户工作区文档列表与预览）
 
+调用链接口：
+
+- `GET /api/traces?limit=50`：最近的调用根摘要和 revision；
+- `GET /api/traces/:id`：一个调用根的完整 Span 树。
+
+调用链覆盖用户轮次根、消息路由与整理的语言模型、任务步骤、工具、助手问答，以及语音识别和语音合成的 Span。语音回复会通过 `turnId` 挂到对应轮次；任务步骤会挂到创建它的用户轮次。页面的“执行记录”面板同时保留旧的 `.trace-item` 事件列表，便于对照原始执行事件。
+
 调度器默认每 15 秒检查到期提醒，`TEMPO_SCHEDULER_MS` 可调整。设置 `TEMPO_MACOS_NOTIFICATIONS=1` 后会尝试发送 macOS 桌面通知；站内通知始终写入数据库。
 
 文档支持 `.md`、`.txt`、`.docx`、`.pdf` 的文字层，单文件上限 10 MB；扫描 PDF 和图片文字不做 OCR。
@@ -107,6 +116,7 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 ```sh
 npm test
 npm run test:tempo
+npm run test:browser:trace
 ```
 
 浏览器测试需要 Playwright 与 Chrome。若使用现有工具目录，设置 `VIKI_PLAYWRIGHT` 和 `CHROME_PATH`：
@@ -124,6 +134,8 @@ node tests/browser-calendar.e2e.mjs
 node tests/browser-voice-cards.e2e.mjs
 node tests/browser.e2e.mjs
 ```
+
+调用树浏览器验收使用 `npm run test:browser:trace`，覆盖用户轮次、任务步骤和工具的嵌套、节点输入输出详情、展开折叠和事件记录保留。
 
 ## 原有能力（保留）
 
