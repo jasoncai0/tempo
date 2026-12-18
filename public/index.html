@@ -34,8 +34,9 @@
     <div class="workspace-grid">
       <div class="voice-column">
         <section class="panel chat-panel" aria-labelledby="chat-title">
-          <div class="panel-title"><span class="section-icon"><span data-icon="chat"></span></span><h2 id="chat-title">全局对话</h2>
+          <div class="panel-title"><span class="section-icon"><span data-icon="chat"></span></span><h2 id="chat-title">对话</h2>
             <div class="panel-actions trailing">
+              <button id="open-sessions" class="quiet-button" type="button"><span data-icon="chat"></span>会话</button>
               <button id="clear-chat" class="quiet-button" type="button">清空会话</button>
               <button id="play-toggle" class="quiet-button" aria-pressed="true"><span data-icon="volume"></span><span>自动播报已开启</span></button>
             </div>
@@ -80,6 +81,20 @@
       </aside>
     </div>
   </main>
+  <dialog id="session-dialog" class="session-dialog" aria-labelledby="sessions-title">
+    <header class="dialog-header"><span class="section-icon"><span data-icon="chat"></span></span><h2 id="sessions-title">会话</h2><button id="close-session-dialog" class="icon-button trailing" aria-label="关闭窗口"><span data-icon="x"></span></button></header>
+    <div class="dialog-content session-dialog-content">
+      <div class="session-tools">
+        <button id="new-session" class="secondary small" type="button"><span data-icon="chat"></span>新开会话</button>
+        <input id="session-search" type="search" placeholder="搜索会话" aria-label="搜索会话" autocomplete="off">
+        <div class="segmented session-tabs" role="group" aria-label="会话状态">
+          <button type="button" data-session-tab="active" aria-pressed="true">进行中</button><button type="button" data-session-tab="archived" aria-pressed="false">已归档</button>
+        </div>
+      </div>
+      <div id="session-list" class="session-list" role="list" aria-label="会话列表"></div>
+      <p id="session-empty" class="session-empty" hidden>没有符合条件的会话。</p>
+    </div>
+  </dialog>
   <dialog id="tool-dialog" aria-labelledby="dialog-title">
     <header class="dialog-header"><span class="section-icon" id="dialog-icon"></span><h2 id="dialog-title"></h2><button id="close-dialog" class="icon-button trailing" aria-label="关闭窗口" autofocus><span data-icon="x"></span></button></header>
     <div class="dialog-content" id="dialog-content"></div>

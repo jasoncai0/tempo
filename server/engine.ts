@@ -43,28 +43,131 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   const turnQueue=createTurnQueue()
   const inFlight=new Map<string,Promise<any>>(), running=new Set<string>(), guards=new Set<string>()
   const store=openStore(db,now,()=>{if (!closed) emit()})
-  const {get,all,save,stamp,event,tx}=store
+  const {get,all,save,stamp,tx}=store
   const draftDocuments=openDraftDocuments(db,store)
-  const precedingMessage=db.prepare(`SELECT data FROM viki_records WHERE kind='message' AND rowid<
+  let activeSessionId='global'
+  const event=(type:string,text:string,details:any={})=>store.event(type,text,{sessionId:activeSessionId,...details})
+  const sessionOf=(record:any)=>textValue(record?.sessionId,160)||'global'
+  const inSession=(record:any)=>sessionOf(record)===activeSessionId
+  const messages=()=>all('message').filter(inSession)
+  const tasks=()=>all('task').filter(inSession)
+  const pendingApprovals=()=>all('approval').filter(a=>a.status==='pending'&&inSession(a))
+  const pendingQuestions=()=>all('question').filter(q=>q.status==='pending'&&inSession(q))
+  const precedingMessage=db.prepare(`SELECT data FROM viki_records WHERE kind='message' AND COALESCE(json_extract(data,'$.sessionId'),'global')=? AND rowid<
     (SELECT rowid FROM viki_records WHERE kind='message' AND id=?) ORDER BY rowid DESC LIMIT 1`)
-  const previousUser=db.prepare(`SELECT data FROM viki_records WHERE kind='message' AND json_extract(data,'$.role')='user' AND rowid<
+  const previousUser=db.prepare(`SELECT data FROM viki_records WHERE kind='message' AND COALESCE(json_extract(data,'$.sessionId'),'global')=? AND json_extract(data,'$.role')='user' AND rowid<
     (SELECT rowid FROM viki_records WHERE kind='message' AND id=?) ORDER BY rowid DESC LIMIT 1`)
-  const meta=()=>get('meta','global')!
-  const setMeta=(changes:any)=>save('meta',{...meta(),...changes})
-  const tasks=()=>all('task')
+  const meta=()=>get('meta',activeSessionId)||{id:activeSessionId,focusTaskId:null,ambiguousIds:[],watermark:0}
+  const setMeta=(changes:any)=>save('meta',{...meta(),...changes,id:activeSessionId})
+  function ensureMeta(id:string) {
+    if(!get('meta',id)) save('meta',{id,focusTaskId:null,ambiguousIds:[],watermark:0})
+  }
+  const sessionTitle=(text:string)=>{
+    const title=textValue(text,200).replace(/\s+/g,' ').replace(/[。！？!?，,；;：:]+$/,'')
+    return title.slice(0,30)||'新会话'
+  }
+  function createSessionRecord(title='新会话') {
+    const session=save('session',{id:uid('session'),title,titleSource:'auto',createdAt:stamp(),updatedAt:stamp(),archivedAt:null})
+    ensureMeta(session.id)
+    return session
+  }
+  function setActiveSession(id:string) {
+    activeSessionId=id
+    save('setting',{id:'activeSession',sessionId:id})
+  }
+  function initializeSessions() {
+    if(!all('session').length) {
+      const rows=all('message')
+      const first=rows.find(m=>m.role==='user')||rows[0]
+      const last=rows.at(-1)
+      const createdAt=first?.createdAt||last?.createdAt||stamp()
+      save('session',{id:'global',title:first?sessionTitle(first.text):'默认会话',titleSource:'auto',createdAt,updatedAt:last?.createdAt||createdAt,archivedAt:null})
+    }
+    for(const session of all('session')) ensureMeta(session.id)
+    const stored=get('setting','activeSession')?.sessionId
+    const sessions=all('session')
+    let current=sessions.find(s=>s.id===stored&&!s.archivedAt)
+    if(!current) current=sessions.filter(s=>!s.archivedAt).sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt)))[0]
+    if(!current) current=createSessionRecord()
+    if(stored!==current.id) save('setting',{id:'activeSession',sessionId:current.id})
+    activeSessionId=current.id
+  }
+  function touchSession(changes:any={},id=activeSessionId) {
+    const session=get('session',id)
+    if(session) save('session',{...session,...changes,updatedAt:stamp()})
+  }
+  function maybeAutoTitle(text:string) {
+    const session=get('session',activeSessionId)
+    if(!session||session.titleSource==='user'||messages().some(m=>m.role==='user'))return
+    save('session',{...session,title:sessionTitle(text),updatedAt:stamp()})
+  }
+  function sessionList() {
+    const bySession=new Map<string,any[]>()
+    for(const message of all('message')) {
+      const id=sessionOf(message)
+      if(!bySession.has(id))bySession.set(id,[])
+      bySession.get(id)!.push(message)
+    }
+    return all('session').map(session=>{
+      const rows=bySession.get(session.id)||[]
+      const last=rows.at(-1)
+      return {...session,active:session.id===activeSessionId,messageCount:rows.length,preview:last?textValue(last.text,70):''}
+    }).sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt))||String(b.createdAt).localeCompare(String(a.createdAt)))
+  }
+  const sessionBusy=()=>messages().some(m=>m.delivery==='pending')||tasks().some(t=>['queued','working','submitting','verifying'].includes(t.status))
+  function sessionAction(type:string,input:any) {
+    if(input.blocked||guards.size||sessionBusy())throw problem('请先完成当前发言，再切换或管理会话。')
+    const id=textValue(input.sessionId,160)
+    const session=id?get('session',id):undefined
+    if(type==='newSession') {
+      const created=createSessionRecord()
+      setActiveSession(created.id)
+      event('session.created','已新开会话。',{sessionId:created.id})
+      return
+    }
+    if(type==='selectSession') {
+      if(!session||session.archivedAt)throw problem('已归档的会话不能打开，请先恢复。',404)
+      if(session.id===activeSessionId)return
+      setActiveSession(session.id)
+      event('session.selected','已切换会话。',{sessionId:session.id})
+      return
+    }
+    if(type==='archiveSession') {
+      if(!session)throw problem('没有找到会话。',404)
+      if(!session.archivedAt)save('session',{...session,archivedAt:stamp(),updatedAt:stamp()})
+      if(session.id===activeSessionId) {
+        const next=all('session').filter(s=>!s.archivedAt).sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt)))[0]
+        const target=next||createSessionRecord()
+        setActiveSession(target.id)
+      }
+      event('session.archived','会话已归档，可随时恢复。',{sessionId:session.id})
+      return
+    }
+    if(type==='unarchiveSession') {
+      if(!session)throw problem('没有找到会话。',404)
+      save('session',{...session,archivedAt:null,updatedAt:stamp()})
+      event('session.restored','会话已恢复。',{sessionId:session.id})
+      return
+    }
+    if(type==='renameSession') {
+      if(!session)throw problem('没有找到会话。',404)
+      const title=textValue(input.title,120).trim()
+      if(!title)throw problem('会话名称不能为空。',400)
+      save('session',{...session,title:title.slice(0,60),titleSource:'user',updatedAt:stamp()})
+      event('session.renamed','已更新会话名称。',{sessionId:session.id})
+      return
+    }
+  }
   const memories=()=>all('memory').filter(m=>m.active)
-  const pendingQuestions=()=>all('question').filter(q=>q.status==='pending')
   const updateTask=(t:any,fields:any)=>save('task',{...t,...fields,updatedAt:stamp()})
   const userMessage=(id:string)=>get('message',id)
   function say(text:string,details:any={}) {
     if(details.questionId && !details.speechState) details={...details,speechState:{questionId:details.questionId}}
-    return save('message',{id:uid('reply'),role:'assistant',text,createdAt:stamp(),sessionId:'global',...details})
+    const message=save('message',{id:uid('reply'),role:'assistant',text,createdAt:stamp(),sessionId:activeSessionId,...details})
+    touchSession()
+    return message
   }
   const freeze=(t:any)=>({taskId:t.id,revision:t.revision,recipient:t.recipient,recipientEmail:t.recipientEmail,subject:t.subject,body:t.body})
-  function seed() {
-    if (get('meta','global')) return
-    save('meta',{id:'global',focusTaskId:null,ambiguousIds:[],watermark:0})
-  }
   function purgeMockHistory() {
     // Earlier builds seeded a demo history row and its question/memory/version.
     // Remove those records from existing databases as well as new ones.
@@ -76,20 +179,20 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     if(order >= (meta().focusSequence || 0)) setMeta({focusTaskId:id,ambiguousIds:ids,focusSequence:order})
   }
   function historyContext() {
-    const messages=all('message').filter(m=>!m.memoryId)
-    const last=messages.filter(m=>m.role==='user'&&m.delivery==='done').slice(-4)
+    const rows=messages().filter(m=>!m.memoryId)
+    const last=rows.filter(m=>m.role==='user'&&m.delivery==='done').slice(-4)
     const oldest=last[0]
-    return {summary:get('summary','global')?.summary,recent:(oldest?messages.slice(messages.findIndex(m=>m.id===oldest.id)):messages).slice(-12).map(m=>({role:m.role,text:m.text})),preferences:memories().filter(m=>m.kind!=='clarification').map(m=>({id:m.id,text:m.text,revision:m.revision}))}
+    return {summary:get('summary',activeSessionId)?.summary,recent:(oldest?rows.slice(rows.findIndex(m=>m.id===oldest.id)):rows).slice(-12).map(m=>({role:m.role,text:m.text})),preferences:memories().filter(m=>m.kind!=='clarification').map(m=>({id:m.id,text:m.text,revision:m.revision}))}
   }
   function compact() {
-    const done=all('message').filter(m=>m.role==='user'&&m.delivery==='done')
+    const done=messages().filter(m=>m.role==='user'&&m.delivery==='done')
     const start=meta().watermark
     if (done.length-start<=4 || done.slice(start).reduce((n,m)=>n+m.text.length,0)<contextBudget*.7/2) return
     const covered=done.slice(start,-4)
     // Keep references and live work only. Old answers and preference values can be
     // retrieved through their own versioned records; deletion removes injection.
     const summary={throughTurnId:covered.at(-1).id,coveredCount:done.length-4,sourceTurnIds:covered.map(m=>m.id),tasks:tasks().map(t=>({id:t.id,revision:t.revision,subject:t.subject,recipient:t.recipient,status:t.status})),openQuestionIds:pendingQuestions().map(q=>q.id)}
-    save('summary',{id:'global',summary})
+    save('summary',{id:activeSessionId,summary})
     setMeta({watermark:done.length-4})
     event('context.compacted','已压缩旧轮次，保留最近四轮与待决事项。',{turnId:summary.throughTurnId})
   }
@@ -106,7 +209,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     }
   }
   function expire() {
-    const expired=all('approval').filter(a=>a.status==='pending'&&Date.parse(a.expiresAt)<=now())
+    const expired=pendingApprovals().filter(a=>Date.parse(a.expiresAt)<=now())
     if (!expired.length) return
     tx(()=>{for(const a of expired) {
       const t=get('task',a.taskId)
@@ -140,7 +243,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   const readyDrafts=()=>tasks().filter(t=>t.status==='draft'&&t.recipientEmail&&t.body)
   function currentDraftBinding(t:any,m:any){
     return t?.status==='draft'&&t.revision===m.draftRevision&&reviewedDraft(t)&&!pendingQuestions().length&&
-      !all('approval').some(a=>a.status==='pending')&&(m.draftSelected===true||readyDrafts().length===1)
+      !pendingApprovals().length&&(m.draftSelected===true||readyDrafts().length===1)
   }
   function handleSendInstruction(m:any,intent:SendInstruction){
     const turnId=m.id,sendContextId=sendContextFor(m.clientId)
@@ -198,7 +301,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   function dispatchPrepared(t:any){
     const m=userMessage(t.turnId)
     if(!m||m.prepareState!=='armed'||m.prepareSendTaskId!==t.id||t.status!=='draft')return
-    if(!standingApplies(m)||meta().lastInputId!==m.id||m.prepareRevision!==t.revision||!deliveryGate()||guards.size||all('message').some(x=>x.delivery==='pending')){
+    if(!standingApplies(m)||meta().lastInputId!==m.id||m.prepareRevision!==t.revision||!deliveryGate()||guards.size||messages().some(x=>x.delivery==='pending')){
       tx(()=>{save('message',{...m,prepareState:'interrupted'});say('草稿已保留。输入或权限发生变化，请重新发出发送指令。',{taskId:t.id,turnId:m.id})});return
     }
     const a=tx(()=>request(t,m.id,undefined,false))
@@ -206,10 +309,10 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   }
   function snapshot() {
     expire()
-    return {sessionId:'global',calendarEvents:all('calendarEvent'),mockNextFailure:meta().nextFault==='reject',sendPermission:permission(),sendContextId,sequence:store.sequence(),focusTaskId:meta().focusTaskId,guarded:guards.size>0||all('message').some(m=>m.delivery==='pending'),tasks:tasks(),messages:all('message').map(draftDocuments.historyMessage),questions:pendingQuestions().map(({payload,...q})=>q),approvals:all('approval').filter(a=>a.status==='pending'),sent:all('mail'),memories:memories(),history:all('history'),trace:store.events(),summary:get('summary','global')?.summary,decisionMode:decide?'model-assisted':'example-rules'}
+    return {sessionId:activeSessionId,sessions:sessionList(),sessionBusy:sessionBusy(),calendarEvents:all('calendarEvent'),mockNextFailure:meta().nextFault==='reject',sendPermission:permission(),sendContextId,sequence:store.sequence(),focusTaskId:meta().focusTaskId,guarded:guards.size>0||messages().some(m=>m.delivery==='pending'),tasks:tasks(),messages:messages().map(draftDocuments.historyMessage),questions:pendingQuestions().map(({payload,...q})=>q),approvals:pendingApprovals(),sent:all('mail'),memories:memories(),history:all('history'),trace:store.events(),summary:get('summary',activeSessionId)?.summary,decisionMode:decide?'model-assisted':'example-rules'}
   }
   function question(kind:string,text:string,choices:any[],payload:any) {
-    const q=save('question',{id:uid('question'),kind,text,choices,payload,taskId:payload.taskId,turnId:payload.turnId,status:'pending',createdAt:stamp()})
+    const q=save('question',{id:uid('question'),kind,text,choices,payload,taskId:payload.taskId,turnId:payload.turnId,status:'pending',createdAt:stamp(),sessionId:activeSessionId})
     say(questionText(q),{questionId:q.id,turnId:payload.turnId,speechState:{questionId:q.id}})
     event('question.asked',text,{questionId:q.id,turnId:payload.turnId,taskId:payload.taskId})
     return q
@@ -398,7 +501,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     const preferences=taskPreferences(subject)
     const preferredStyle=preferences.filter(m=>m.category==='style').at(-1)?.text||''
     const preferredScope=preferences.filter(m=>m.category==='scope').at(-1)?.text||''
-    const t=save('task',{id:uid('task'),turnId,recipient:person?.name||recipient,recipientEmail:person?.email||(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipient)?recipient:''),subject,body:'',revision:1,sourceRefs:[],...fields,scope:route.scope==='risk'||(!route.scope&&preferredScope.includes('风险'))?'risk':'all',style:route.style||(/简短|简洁|短些/.test(preferredStyle)?'short':/详细/.test(preferredStyle)?'detailed':'normal'),requirement:route.requirement||'',excerpts:[],additions:[],wantsSend:route.requestSend===true,createdAt:stamp(),updatedAt:stamp(),memoryRefs:preferences.map(m=>({id:m.id,revision:m.revision,questionId:m.questionId}))})
+    const t=save('task',{id:uid('task'),turnId,sessionId:activeSessionId,recipient:person?.name||recipient,recipientEmail:person?.email||(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipient)?recipient:''),subject,body:'',revision:1,sourceRefs:[],...fields,scope:route.scope==='risk'||(!route.scope&&preferredScope.includes('风险'))?'risk':'all',style:route.style||(/简短|简洁|短些/.test(preferredStyle)?'short':/详细/.test(preferredStyle)?'detailed':'normal'),requirement:route.requirement||'',excerpts:[],additions:[],wantsSend:route.requestSend===true,createdAt:stamp(),updatedAt:stamp(),memoryRefs:preferences.map(m=>({id:m.id,revision:m.revision,questionId:m.questionId}))})
     focus(t.id,[],turnId)
     if(turnId===originTurnId)prepareForSend(t,userMessage(turnId))
     if(content.mode==='missing')askContent(t,turnId)
@@ -408,7 +511,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   }
   function frozenApproval(t:any,clientId?:string,reuseId?:string,boundTurnId?:string){
     const frozen=freeze(t)
-    return {id:uid('approval'),...frozen,action:'send_mail',clientId,sessionId:'global',userId:'local',draftVersion:t.revision,
+    return {id:uid('approval'),...frozen,action:'send_mail',clientId,sessionId:activeSessionId,userId:'local',draftVersion:t.revision,
       operationId:reuseId||t.reusableOperationId||uid('op'),fingerprint:digest(frozen),createdAt:stamp(),expiresAt:new Date(now()+approvalTtlMs).toISOString(),
       status:boundTurnId?'bound':'pending',boundTurnId}
   }
@@ -746,7 +849,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   }
   function openCards():CardChoice[] {
     return [
-      ...all('approval').filter(a=>a.status==='pending'&&Date.parse(a.expiresAt)>now()).map(a=>({approvalId:a.id,label:'给 '+a.recipient+' 的发送预览，'+a.subject+'，版本 '+a.revision})),
+      ...pendingApprovals().filter(a=>Date.parse(a.expiresAt)>now()).map(a=>({approvalId:a.id,label:'给 '+a.recipient+' 的发送预览，'+a.subject+'，版本 '+a.revision})),
       ...pendingQuestions().map(q=>({questionId:q.id,label:'澄清问题，'+q.text+(q.payload?.route?.subject?' '+q.payload.route.subject:'')}))
     ]
   }
@@ -974,11 +1077,11 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     const specificIntent=()=>{
       const read=readDraftRequest(raw)
       if(read)return {intent:'readDraft',query:read}
-      const previous=precedingMessage.get(message.id)
+      const previous=precedingMessage.get(activeSessionId,message.id)
       const inquiry=deliveryInquiry(canonicalNames(raw),!message.questionId&&!message.replyTo&&previous?JSON.parse(previous.data as string):undefined,tasks)
       if(inquiry)return {intent:'deliveryStatus',query:inquiry}
       const plan=departurePlan(raw,()=>{
-        const last=previousUser.get(message.id)
+        const last=previousUser.get(activeSessionId,message.id)
         return last && JSON.parse(last.data as string).departurePlan
       })
       if(plan)return {intent:'departureTime',plan}
@@ -1135,7 +1238,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     if(old&&old.role!=='user') throw problem('发言编号已占用。')
     if(!old)tx(()=>{
       const connectionId=textValue(input.connectionId,140)
-      const data:any={id,text,role:'user',sessionId:'global',createdAt:stamp(),delivery:'pending',rawText:textValue(input.rawText,8000)||text,connectionId,submitMode:textValue(input.submitMode||input.mode,40),segmentIds:Array.isArray(input.segmentIds)?input.segmentIds.slice(0,150):[],uncertainties:Array.isArray(input.uncertainties)?input.uncertainties.slice(0,50):[],questionId:textValue(input.questionId,160),replyTo:textValue(input.replyTo,160)}
+      const data:any={id,text,role:'user',sessionId:activeSessionId,createdAt:stamp(),delivery:'pending',rawText:textValue(input.rawText,8000)||text,connectionId,submitMode:textValue(input.submitMode||input.mode,40),segmentIds:Array.isArray(input.segmentIds)?input.segmentIds.slice(0,150):[],uncertainties:Array.isArray(input.uncertainties)?input.uncertainties.slice(0,50):[],questionId:textValue(input.questionId,160),replyTo:textValue(input.replyTo,160)}
       data.inputGeneration=inputGeneration
       data.edited=input.edited===true||Boolean(input.segments?.some?.((s:any)=>s.edited===true))
       data.answerMode=input.answerMode==='custom'?'custom':undefined
@@ -1147,7 +1250,9 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       if(Array.isArray(input.segments))data.segments=input.segments.slice(0,150).map(s=>({id:textValue(s.id,160),sequence:s.sequence,startedAt:s.startedAt,endedAt:s.endedAt,finalAt:s.finalAt,
         ...sendBinding(s),connectionId:textValue(s.connectionId,160),approvalId:textValue(s.approvalId,160),rawText:textValue(s.rawText,16000),text:textValue(s.text,16000),captureRawText:textValue(s.captureRawText,16000),edited:s.edited===true,failed:s.failed===true,uncertainties:s.uncertainties}))
       setMeta({lastInputId:id})
+      maybeAutoTitle(text)
       save('message',{...data,arrivalSequence:store.sequence()+1})
+      touchSession()
       event('turn.received','已接收发言，等待解析。',{turnId:id,connectionId,segmentIds:data.segmentIds,submitMode:data.submitMode,mergeReason:textValue(input.mergeReason,180)})
     })
     if(userMessage(id)!.delivery!=='done')await enqueue(id)
@@ -1276,7 +1381,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     if(a?.status==='bound'){
       if(!turn||turn.id!==a.boundTurnId||turn.clientId!==a.clientId||!currentDraftBinding(t,turn))throw problem('这次发送确认与当前草稿不符，请重新核对。')
     }else if(!a||a.status!=='pending'||t?.status!=='awaiting_approval')throw problem('这个发送预览已失效，请重新申请。')
-    if(guards.size||all('message').some(m=>m.delivery==='pending')) throw problem('请先完成或丢弃当前发言。')
+    if(guards.size||messages().some(m=>m.delivery==='pending')) throw problem('请先完成或丢弃当前发言。')
     if(!t||t.revision!==a.revision||Date.parse(a.expiresAt)<=now()||digest(freeze(t))!==a.fingerprint) throw problem('预览已过期或草稿已更新，请重新申请。')
   }
   function receipt(op:any) {
@@ -1407,13 +1512,13 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     }
     const explicit=input.type==='confirmDraft'
     if(input.sendContextId!==sendContextFor(clientId)||input.sendPermissionVersion!==permission().version||(!explicit&&!standingApplies(input))||
-      input.blocked||!deliveryGate()||guards.size||all('message').some(m=>m.delivery==='pending'))throw problem('当前许可或输入状态不允许直接发送，请重新核对。')
+      input.blocked||!deliveryGate()||guards.size||messages().some(m=>m.delivery==='pending'))throw problem('当前许可或输入状态不允许直接发送，请重新核对。')
     const t=get('task',taskId)
     if(!t||!['draft','awaiting_approval'].includes(t.status)||t.revision!==input.draftRevision||!reviewedDraft(t))throw problem('该草稿尚未就绪或版本已变更，请核对后重试。')
-    if(explicit&&(pendingQuestions().length||all('approval').some(a=>a.status==='pending'&&a.taskId!==taskId)))throw problem('请先处理尚待确认的事项。')
+    if(explicit&&(pendingQuestions().length||pendingApprovals().some(a=>a.taskId!==taskId)))throw problem('请先处理尚待确认的事项。')
     const a=explicit&&t.status==='draft'?frozenApproval(t,clientId,undefined,id):tx(()=>request(t,id,undefined,false,clientId))
     if(a?.action!=='send_mail')throw problem('请先处理这份草稿尚待确认的问题。')
-    return approve(a.id,{id,role:'user',clientId,taskId,revision:t.revision,text:'发送给 '+t.recipient+' 的《'+t.subject+'》',delivery:'done',segmentIds:[],
+    return approve(a.id,{id,role:'user',sessionId:activeSessionId,clientId,taskId,revision:t.revision,text:'发送给 '+t.recipient+' 的《'+t.subject+'》',delivery:'done',segmentIds:[],
       draftRevision:t.revision,draftSelected:true,createdAt:stamp(),processedAt:stamp(),intent:'sendClick',usesSendPermission:!explicit,speechApprovalId:a.id},a)
   }
   function disconnect(connectionId?:string,scope:'voice'|'page'|'last-page'='voice') {
@@ -1441,10 +1546,11 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     if(closed)throw problem('当前会话已关闭。')
     expire()
     const type=input?.type
+    if(['newSession','selectSession','archiveSession','unarchiveSession','renameSession'].includes(type))return tx(()=>sessionAction(type,input))
     if(type==='confirmDraft')return directSend(input)
     if(type==='requestSend'&&input.requestId&&(permission().enabled||input.sendPermissionVersion||userMessage('send-click-'+input.requestId)))return directSend(input)
     if(type==='revokeSendPermission')return tx(()=>{
-      const turn=save('message',{id:uid('turn'),role:'user',text:'撤销免重复确认',delivery:'done',intent:'revokePermission',createdAt:stamp()})
+      const turn=save('message',{id:uid('turn'),role:'user',sessionId:activeSessionId,text:'撤销免重复确认',delivery:'done',intent:'revokePermission',createdAt:stamp()})
       setMeta({lastInputId:turn.id});setPermission(false,turn.id)
     })
     if(type==='confirmPreparedSend'){
@@ -1465,7 +1571,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       if(turn.speechApprovalState==='consumed')return {operationId:get('approval',id)?.operationId}
       if(turn.contextAtStage&&turn.contextAtStage!==sendContextFor(turn.clientId) || (turn.draftId||turn.enableOnSend||turn.usesSendPermission)&&turn.permissionAtStage!==permission().version || turn.usesSendPermission&&!standingApplies(turn))throw problem('绑定的连接或发送许可已变化，请重新确认。')
       if(turn.speechApprovalState!=='ready'||turn.delivery!=='done'||meta().lastInputId!==turn.id||now()-Date.parse(turn.processedAt)>15000)throw problem('这次口头确认已失效，请重新听取预览并确认。')
-      if(input.blocked||guards.size||all('message').some(m=>m.delivery==='pending')) {
+      if(input.blocked||guards.size||messages().some(m=>m.delivery==='pending')) {
         tx(()=>save('message',{...turn,speechApprovalState:'blocked'}))
         throw problem('还有发言待处理，本次口头确认已作废。请处理后重新确认。')
       }
@@ -1485,13 +1591,13 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
         return
       }
       if(type==='clearConversation') {
-        if(input.blocked||guards.size||all('message').some((m:any)=>m.delivery==='pending'))throw problem('请先完成或丢弃当前发言，再清空会话。')
+        if(input.blocked||guards.size||messages().some((m:any)=>m.delivery==='pending'))throw problem('请先完成或丢弃当前发言，再清空会话。')
         for(const q of pendingQuestions())save('question',{...q,status:'cleared'})
         for(const t of tasks())invalidate(t,'session_cleared')
-        store.clear('message')
-        store.remove('summary','global')
+        for(const m of messages())store.remove('message',m.id)
+        store.remove('summary',activeSessionId)
         setMeta({focusTaskId:null,ambiguousIds:[],watermark:0,lastInputId:null,focusSequence:0})
-        event('session.cleared','已清空当前会话；任务、邮件、历史草稿和日历保留。')
+        event('session.cleared','已清空当前会话；当前会话的任务、邮件、历史草稿和日历保留。')
         return
       }
       if(type==='clearSimulatedFailure') {
@@ -1521,7 +1627,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
         const choice=q?.choices.find(c=>c.id===input.choiceId)
         if(!choice)throw problem('所选答案不属于这个问题。',400)
         if(q?.status==='answered'&&q.choiceId===choice.id)return
-        const turn=save('message',{id:uid('turn'),role:'user',clientId:textValue(input.clientId,160),text:choice.label,delivery:'done',intent:'choose',questionId:q!.id,createdAt:stamp()})
+        const turn=save('message',{id:uid('turn'),role:'user',sessionId:activeSessionId,clientId:textValue(input.clientId,160),text:choice.label,delivery:'done',intent:'choose',questionId:q!.id,createdAt:stamp()})
         choose(q,choice.id,choice.label,turn.id)
         event('turn.completed','已处理用户点选。',{turnId:turn.id,questionId:q!.id})
         compact()
@@ -1573,10 +1679,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   }
   function close() {closed=true;if(timer)clearTimeout(timer)}
   // No emit during construction: HTTP wiring may still be binding its engine.
-  if(!get('meta','global')) {
-    db.exec('BEGIN IMMEDIATE')
-    try{seed();db.exec('COMMIT')}catch(error){db.exec('ROLLBACK');throw error}
-  }
+  initializeSessions()
   purgeMockHistory()
   // Earlier versions attached Atlas to every draft. Preserve the old revision
   // for audit, and require an actual source before any unverified draft can send.
@@ -1603,7 +1706,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   const oldCards=all('approval').filter(a=>a.status==='pending')
   if(oldCards.length)tx(()=>{for(const a of oldCards){const t=get('task',a.taskId);if(t)invalidate(t,'restart')}event('session.recovered','重启后已撤销旧预览。')})
   for(const op of all('operation').filter(o=>o.status==='submitting'||o.status==='verifying'))reconcile(op.id,true)
-  for(const message of all('message').filter(m=>m.delivery==='pending'))enqueue(message.id)
+  for(const message of messages().filter(m=>m.delivery==='pending'))enqueue(message.id)
   schedule()
   return {snapshot,connect,sendContextFor,submit,act,disconnect,close,recordVoice,readDraftVersion:draftDocuments.read,setDeliveryGate(check:()=>boolean){deliveryGate=check},traces:trace.store}
 }

@@ -29,7 +29,7 @@ type HttpOptions = {
   tempo?:{handle:(req:IncomingMessage,res:ServerResponse,path:string,url:URL)=>Promise<boolean>};
   server?:Server;
 };
-const actions=new Set(['focus','choose','requestSend','confirmDraft','approve','confirmPreparedSend','revokeSendPermission','confirmSpoken','reject','dismissApproval','forget','editMemory','simulateFailure','clearSimulatedFailure','clearConversation']);
+const actions=new Set(['focus','choose','requestSend','confirmDraft','approve','confirmPreparedSend','revokeSendPermission','confirmSpoken','reject','dismissApproval','forget','editMemory','simulateFailure','clearSimulatedFailure','clearConversation','newSession','selectSession','archiveSession','unarchiveSession','renameSession']);
 const files=new URL('../public/',import.meta.url);
 const types:Record<string,string>={html:'text/html',js:'text/javascript',css:'text/css',svg:'image/svg+xml',woff2:'font/woff2',ico:'image/x-icon'};
 export function fail(status:number,message:string):never {throw Object.assign(new Error(message),{status});}
@@ -241,7 +241,7 @@ export function createDemoHttp({engine,handleVoice,fnHotkey=createFnHotkey(repor
         } else if(path==='/api/action'){
           if(!actions.has(input.type)) fail(400,'动作无效');
           const blocked=workingInputs>0 || Boolean(inbox?.hasPending()) || [...guards.values()].some(g=>g.active);
-          if(['confirmSpoken','confirmDraft','confirmPreparedSend','requestSend','clearConversation'].includes(input.type))input.blocked=blocked;
+          if(['confirmSpoken','confirmDraft','confirmPreparedSend','requestSend','clearConversation','newSession','selectSession','archiveSession','unarchiveSession','renameSession'].includes(input.type))input.blocked=blocked;
           if(input.type==='approve' && blocked)
             fail(409,'请先完成或丢弃当前发言，再确认发送邮件');
           await engine.act(input);

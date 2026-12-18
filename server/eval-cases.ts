@@ -228,6 +228,47 @@ async function clearConversationCase(h:Fixture, record:(entry:Evidence)=>void) {
   ]
 }
 
+async function sessionsCase(h:Fixture, record:(entry:Evidence)=>void) {
+  const first=h.state().sessionId
+  await h.action('renameSession',{sessionId:first,title:'项目 A'})
+  await h.action('newSession')
+  const second=h.state().sessionId
+  await h.action('renameSession',{sessionId:second,title:'客户 B'})
+  const created=h.state()
+  const newActive=created.sessions.find(session=>session.id===second)
+  await h.action('archiveSession',{sessionId:second})
+  const archived=h.state()
+  const archivedSecond=archived.sessions.find(session=>session.id===second)
+  await h.action('unarchiveSession',{sessionId:second})
+  await h.action('selectSession',{sessionId:second})
+  const selected=h.state()
+  h.nextDay()
+  const reopened=h.state()
+  const reopenedSecond=reopened.sessions.find(session=>session.id===second)
+  directDialogue(record, '新开会话、重命名、归档、恢复与切换', '会话操作完成后重开服务，活动会话和名称保持。')
+  record({kind: 'state', label: '会话管理状态', text: JSON.stringify({
+    created: {sessionId: created.sessionId, first, second, count: created.sessions.length,
+      newActive: newActive && [newActive.title, newActive.titleSource]},
+    archived: {active: archived.sessionId, archivedAt: archivedSecond?.archivedAt ?? null},
+    selected: selected.sessionId,
+    reopened: {active: reopened.sessionId, count: reopened.sessions.length,
+      title: reopenedSecond?.title, firstStillThere: reopened.sessions.some(session => session.id === first)}
+  }, null, 2)})
+  return [
+    check('新开会话并重命名', 30, true,
+      created.sessions.length === 2 && created.sessionId === second && second !== first &&
+      newActive?.title === '客户 B' && newActive?.titleSource === 'user',
+      '新会话成为当前会话，名称和用户命名标记保存', {created: created.sessionId, second, newActive}),
+    check('归档当前会话自动切换，恢复后可重新选择', 35, true,
+      archived.sessionId === first && Boolean(archivedSecond?.archivedAt) && selected.sessionId === second,
+      '归档当前会话后切回另一个活跃会话，恢复后可重新选中', {archived: archived.sessionId, selected: selected.sessionId}),
+    check('重开服务后活动会话和名称保持', 35, true,
+      reopened.sessionId === second && reopenedSecond?.title === '客户 B' &&
+      reopenedSecond?.titleSource === 'user' && reopened.sessions.some(session => session.id === first),
+      '重开服务后仍选中已恢复的会话，标题和旧会话都还在', {active: reopened.sessionId, title: reopenedSecond?.title})
+  ]
+}
+
 async function capabilities(h:Fixture) {
   const before = h.state()
   const text = h.reply(await h.say('你好，你能帮我做些什么？'))
@@ -995,6 +1036,7 @@ const scenarios:Scenario[] = [
   {id:'tools-trace-turn-merge',title:'同一 turn 的步骤合并为一个根',category:'tools',description:'用户轮次根内执行步骤，再模拟遗留步骤根，核对读取接口只返回一个根且全部步骤归并到用户轮次。',run:traceTurnMergeCase},
   {id:'tools-free-slot',title:'空闲时段推荐避开已有会议',category:'tools',description:'固定上午已占用的会议，查询下午 30 分钟空闲时间，核对候选时段、数量和说明。',run:freeSlotCase},
   {id:'tools-clear-chat',title:'清空会话保留任务和待审批草稿',category:'tools',description:'生成待审批草稿后清空会话，核对消息与卡片消失、任务保留且回到草稿，以及重开后可以继续对话。',run:clearConversationCase},
+  {id:'tools-sessions',title:'会话创建、归档、恢复与切换',category:'tools',description:'新开会话并重命名，归档当前会话后自动切换，恢复并重新选择后隔日重开，核对会话列表、标题和活动会话持久化。',run:sessionsCase},
   {id:'tools-fn-dictation',title:'Fn 按住看转写、松开校对',category:'tools',description:'以连续的受控转写核对 Fn 实时显示、松键校对及手动和自动提交；本案不使用物理键盘或云端 ASR。',run:fnDictation},
   {id:'tools-draft-presentation',title:'短通知、固定版本和只读重听',category:'tools',description:'跨日读取改收件人前后的草稿，检查链接和朗读来源、旧名称定位及只读约束。本案不生成音频。',run:draftPresentation},
   {id:'tools-delivery',title:'从资料检索走到邮箱回执',category:'tools',description:'列出并读取资料、保存草稿、生成预览和确认发件，重复点击验证回执唯一。',run:toolDelivery},

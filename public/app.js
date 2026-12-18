@@ -10,7 +10,7 @@ import {
 const $ = id => document.getElementById(id)
 const input = $('message-input')
 const dialog = $('tool-dialog')
-const empty = {sequence:-1,tasks:[],messages:[],approvals:[],questions:[],sent:[],history:[],memories:[],trace:[],traceVersion:'',calendarEvents:[]}
+const empty = {sequence:-1,sessionId:'',sessions:[],sessionBusy:false,tasks:[],messages:[],approvals:[],questions:[],sent:[],history:[],memories:[],trace:[],traceVersion:'',calendarEvents:[]}
 let state = empty
 let online = false
 let connected = false
@@ -47,6 +47,8 @@ let traceSelectedSpan = null
 let traceExpanded = new Set()
 let traceRefreshTimer
 let traceFetchSeq = 0
+let sessionTab = 'active'
+let sessionQuery = ''
 let editingMemory = null
 let confirmingForget = null
 const questionDrafts = new Map()
@@ -298,6 +300,7 @@ function setOnline(value) {
   $('service-status').lastElementChild.textContent=value ? '工作台在线' : '正在重连服务'
   renderFn()
   renderGuard()
+  renderSessions()
 }
 function changed(key,value) {
   const token=JSON.stringify(value)
@@ -390,10 +393,168 @@ function renderPending() {
   }
   renderGuard()
 }
+function currentSession() {
+  return state.sessions.find(session=>session.id===state.sessionId)
+}
+function renderChatTitle() {
+  const title=currentSession()?.title || '对话'
+  const heading=$('chat-title')
+  if (heading.textContent!==title) heading.textContent=title
+  heading.title=title
+}
+function sessionRow(session) {
+  const archived=Boolean(session.archivedAt)
+  const active=session.id===state.sessionId
+  const locked=!online || state.sessionBusy
+  const title=session.title || '未命名会话'
+  const open=button('','session-open',()=>{
+    if (locked) return
+    if (archived) void openArchivedSession(session)
+    else if (!active) void selectSession(session.id)
+  })
+  const meta=[`${session.messageCount || 0} 条`,dateLabel(session.updatedAt),archived?'已归档':''].filter(Boolean).join(' · ')
+  open.append(element('span','session-name',title),
+    session.preview ? element('span','session-preview',session.preview) : null,
+    element('span','session-meta',meta))
+  open.disabled=locked || (active && !archived)
+  open.setAttribute('aria-label',archived ? '恢复并打开会话 '+title : active ? '当前会话 '+title : '打开会话 '+title)
+  if (active) open.setAttribute('aria-current','page')
+
+  const rename=button('改名','session-action',()=>{void renameChatSession(session)},'pen')
+  rename.setAttribute('aria-label','重命名会话 '+title)
+  rename.disabled=locked
+  const toggle=button(archived?'恢复':'归档','session-action',()=>{
+    if (archived) void restoreChatSession(session)
+    else void archiveChatSession(session)
+  })
+  toggle.setAttribute('aria-label',(archived?'恢复':'归档')+'会话 '+title)
+  toggle.disabled=locked
+  const actions=element('div','session-actions',rename,toggle)
+  const row=element('div','session-item'+(active?' active':''),open,actions)
+  row.setAttribute('role','listitem')
+  return row
+}
+function renderSessions(force=false) {
+  if (!force && !changed('sessions',[state.sessions,state.sessionId,sessionTab,sessionQuery,state.sessionBusy,online])) {
+    renderChatTitle()
+    return
+  }
+  renderChatTitle()
+  const list=$('session-list')
+  const empty=$('session-empty')
+  const locked=!online || state.sessionBusy
+  const rows=(state.sessions || []).filter(session=>{
+    const archived=Boolean(session.archivedAt)
+    if (sessionTab==='archived' ? !archived : archived) return false
+    if (!sessionQuery) return true
+    return [session.title,session.preview].some(value=>String(value || '').toLowerCase().includes(sessionQuery))
+  })
+  list.replaceChildren(...rows.map(sessionRow))
+  if (!state.sessionId && !(state.sessions || []).length) {
+    empty.textContent='正在加载会话…'
+    empty.hidden=false
+  } else if (!rows.length) {
+    empty.textContent=sessionQuery ? '没有找到匹配的会话。' : sessionTab==='archived' ? '还没有归档会话。' : '还没有会话。'
+    empty.hidden=false
+  } else {
+    empty.hidden=true
+  }
+  $('new-session').disabled=locked
+  for (const tab of document.querySelectorAll('[data-session-tab]')) {
+    tab.setAttribute('aria-pressed',String(tab.dataset.sessionTab===sessionTab))
+  }
+}
+function resetConversationUi() {
+  discardInput()
+  if (voiceGuard) {
+    if (voiceDraft.failed) voice.discardFailed()
+    else voice.discard()
+  }
+  questionDrafts.clear()
+  hiddenQuestions.clear()
+  resetTypedRetry()
+  chooseDocument({})
+  if (draftView.isOpen) draftView.close()
+  clearComposer()
+  voiceOwnsComposer=false
+  inputEpoch++
+  setHeardCard(null)
+  stopSpeech()
+  renderGuard()
+}
+async function prepareSessionChange() {
+  if (!online) return false
+  if (state.sessionBusy) {
+    notice('当前会话正在处理发言或等待确认，请完成后再切换或管理会话。')
+    return false
+  }
+  if (localDraft()) {
+    if (!window.confirm('切换或管理会话会清除当前未发送的输入。继续？')) return false
+    resetConversationUi()
+    await syncGuard()
+  }
+  if (state.guarded) {
+    notice('还有发言待处理，请先完成或清空。')
+    return false
+  }
+  return true
+}
+async function selectSession(id) {
+  if (id===state.sessionId) return
+  if (!await prepareSessionChange()) return
+  if (!await act('selectSession',{sessionId:id})) return
+  if (state.sessionId===id) {
+    $('session-dialog').close()
+    notice('已切换会话。')
+  }
+}
+async function newChatSession() {
+  if (!await prepareSessionChange()) return
+  if (!await act('newSession')) return
+  $('session-dialog').close()
+  sessionTab='active'
+  renderSessions(true)
+  notice('已新开会话。')
+  input.focus()
+}
+async function renameChatSession(session) {
+  const next=window.prompt('重命名会话',session.title || '新会话')
+  if (next===null) return
+  const title=next.trim()
+  if (!title) { notice('会话名称不能为空。'); return }
+  if (title===(session.title || '')) return
+  if (!await prepareSessionChange()) return
+  if (!await act('renameSession',{sessionId:session.id,title})) return
+  notice('已更新会话名称。')
+}
+async function archiveChatSession(session) {
+  if (!window.confirm(`归档会话“${session.title || '未命名会话'}”？可在“已归档”中恢复。`)) return
+  if (!await prepareSessionChange()) return
+  const wasActive=session.id===state.sessionId
+  if (!await act('archiveSession',{sessionId:session.id})) return
+  notice(wasActive ? '会话已归档，已切换到其他会话。' : '会话已归档，可随时恢复。')
+}
+async function restoreChatSession(session) {
+  if (!await prepareSessionChange()) return
+  if (!await act('unarchiveSession',{sessionId:session.id})) return
+  sessionTab='active'
+  renderSessions(true)
+  notice('会话已恢复。')
+}
+async function openArchivedSession(session) {
+  if (!await prepareSessionChange()) return
+  if (!await act('unarchiveSession',{sessionId:session.id})) return
+  sessionTab='active'
+  renderSessions(true)
+  if (!await act('selectSession',{sessionId:session.id})) return
+  $('session-dialog').close()
+  notice('已恢复并打开会话。')
+}
 function applyState(fresh) {
   if (!fresh || !Array.isArray(fresh.messages) || (fresh.sequence ?? 0)<state.sequence) return
   const previous=state
   state={...empty,...fresh}
+  const sessionChanged=Boolean(previous.sessionId) && previous.sessionId!==state.sessionId
   const traceChanged=Boolean(state.traceVersion && state.traceVersion!==previous.traceVersion)
   if (recoveredTyped && state.messages.some(m=>m.id===typedRetry?.payload.id && m.delivery==='done')) {
     if (retryInComposer) clearComposer()
@@ -401,9 +562,17 @@ function applyState(fresh) {
     void syncGuard()
   }
   if (Number.isInteger(state.runtime?.evaluationPort)) $('evaluation-link').href='http://127.0.0.1:'+state.runtime.evaluationPort+'/eval'
-  const queue=replies.read(state,(connected || speechUnlocked) && online,enabledSpeech)
-  updateSelection(previous)
+  if (sessionChanged) {
+    resetConversationUi()
+    replies.reset()
+    replies.read(state,false)
+    rendered.delete('messages')
+    void syncGuard()
+  }
+  const queue=sessionChanged ? [] : replies.read(state,(connected || speechUnlocked) && online,enabledSpeech)
+  if (!sessionChanged) updateSelection(previous)
   renderChat(previous.messages)
+  if (sessionChanged) $('chat-feed').scrollTop=$('chat-feed').scrollHeight
   if (changed('tasks',[state.tasks,state.focusTaskId,state.sendPermission])) {
     keepDetails($('task-list'),[...state.tasks].reverse().map(t=>taskRow(t,state.focusTaskId,act,state.sendPermission)))
     $('tasks-count').textContent=state.tasks.length+' 项'
@@ -411,6 +580,7 @@ function applyState(fresh) {
   $('task-empty').hidden=Boolean(state.tasks.length)
   if(heardCard && !currentCard(heardCard))setHeardCard(null)
   renderPending()
+  renderSessions()
   if (changed('expiry',state.approvals.map(a=>[a.id,a.expiresAt]))) {
     clearTimeout(expiryTimer)
     const expires=Math.min(...state.approvals.map(a=>Date.parse(a.expiresAt)).filter(Number.isFinite))
@@ -834,7 +1004,7 @@ function renderVoiceRoles(){
 }
 
 async function act(type, fields={}) {
-  const id=fields.approvalId || fields.questionId || fields.memoryId || fields.taskId || ''
+  const id=fields.approvalId || fields.questionId || fields.memoryId || fields.taskId || fields.sessionId || ''
   const key=type+':'+id
   if (activeActions.has(key)) return false
   const focused=type==='focus' && state.tasks.find(t=>t.id===fields.taskId)
@@ -1073,16 +1243,33 @@ $('voice-connect').onclick=()=>{
 $('discard-input').onclick=discardInput
 $('clear-chat').onclick=async()=>{
   if(!window.confirm('清空当前会话？未发送的输入也会清除；任务、邮件、历史草稿、日历和记忆会保留。'))return
+  resetConversationUi()
+  await syncGuard()
+  if (state.guarded) { notice('还有发言待处理，请稍后再清空。'); return }
   if(!await act('clearConversation'))return
-  questionDrafts.clear()
-  hiddenQuestions.clear()
-  resetTypedRetry()
-  chooseDocument({})
-  if(draftView.isOpen)draftView.close()
-  discardInput()
+  resetConversationUi()
   notice('已清空当前会话。任务、邮件、历史草稿、日历和记忆已保留。')
-  renderGuard()
   input.focus()
+}
+$('new-session').onclick=()=>{ void newChatSession() }
+$('open-sessions').onclick=()=>{
+  renderSessions(true)
+  $('session-dialog').showModal()
+  $('session-search').focus()
+}
+$('close-session-dialog').onclick=()=>$('session-dialog').close()
+$('session-dialog').addEventListener('click',event=>{
+  if (event.target===$('session-dialog')) $('session-dialog').close()
+})
+$('session-search').addEventListener('input',event=>{
+  sessionQuery=event.target.value.trim().toLowerCase()
+  renderSessions()
+})
+for (const tab of document.querySelectorAll('[data-session-tab]')) {
+  tab.onclick=()=>{
+    sessionTab=tab.dataset.sessionTab
+    renderSessions()
+  }
 }
 $('stop-speaking').onclick=stopSpeech
 function renderSpeechToggle() {

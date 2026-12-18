@@ -13,7 +13,8 @@
     "test:browser:tempo": "node tests/browser-tempo.e2e.mjs",
     "test:browser:trace": "node tests/browser-trace.e2e.mjs",
     "test:browser:ask": "node tests/browser-ask-position.e2e.mjs",
-    "test:browser:clear": "node tests/browser-chat-clear.e2e.mjs"
+    "test:browser:clear": "node tests/browser-chat-clear.e2e.mjs",
+    "test:browser:sessions": "node tests/browser-sessions.e2e.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.2",
