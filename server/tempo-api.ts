@@ -2,7 +2,7 @@ import type {IncomingMessage, ServerResponse} from 'node:http'
 import {readInput, json, fail} from './http.ts'
 import type {ProviderRegistry} from './tempo-providers.ts'
 import type {TempoService} from './tempo-service.ts'
-import type {ProjectFiles} from './project-files.ts'
+import type {WorkspaceFiles} from './workspace-files.ts'
 
 const BODY_LIMIT = 16 * 1024 * 1024
 
@@ -41,7 +41,9 @@ function errorResult(error: any) {
   }
 }
 
-export function createTempoHttp(service: TempoService, providers: ProviderRegistry, options: {scheduler?: ReturnType<TempoService['scheduler']>; projectFiles?: ProjectFiles} = {}) {
+type WorkspaceOption = WorkspaceFiles & {sync?: () => Promise<void>; schedule?: () => void}
+
+export function createTempoHttp(service: TempoService, providers: ProviderRegistry, options: {scheduler?: ReturnType<TempoService['scheduler']>; workspace?: WorkspaceOption} = {}) {
   const store = service.store
   const fallbackScheduler = options.scheduler
 
@@ -52,15 +54,16 @@ export function createTempoHttp(service: TempoService, providers: ProviderRegist
       if (path === '/api/tempo/providers' && method === 'GET') {
         return reply(res, 200, {providers: providers.describe()})
       }
-      if (path === '/api/tempo/project-files' && method === 'GET') {
-        if (!options.projectFiles) return reply(res, 200, {root: '', items: [], truncated: false})
-        return reply(res, 200, await options.projectFiles.list())
+      if (path === '/api/tempo/workspace-files' && method === 'GET') {
+        if (!options.workspace) return reply(res, 200, {root: '', items: [], truncated: false})
+        await options.workspace.sync?.()
+        return reply(res, 200, await options.workspace.list())
       }
-      if (path === '/api/tempo/project-files/content' && method === 'GET') {
-        if (!options.projectFiles) fail(503, '本地工程目录尚未配置')
+      if (path === '/api/tempo/workspace-files/content' && method === 'GET') {
+        if (!options.workspace) fail(503, '用户工作区尚未配置')
         const filePath = url.searchParams.get('path') || ''
         if (!filePath) fail(400, '缺少文件路径')
-        return reply(res, 200, await options.projectFiles.read(filePath))
+        return reply(res, 200, await options.workspace.read(filePath))
       }
       if (path === '/api/tempo/state' && method === 'GET') {
         return reply(res, 200, {
@@ -210,6 +213,8 @@ export function createTempoHttp(service: TempoService, providers: ProviderRegist
     } catch (error: any) {
       const result = errorResult(error)
       return reply(res, result.status, {error: result.error, ...(result.conflicts ? {conflicts: result.conflicts} : {}), ...(result.suggestions ? {suggestions: result.suggestions} : {}), ...(result.current ? {current: result.current} : {})})
+    } finally {
+      if (method !== 'GET' && method !== 'HEAD') options.workspace?.schedule?.()
     }
   }
 

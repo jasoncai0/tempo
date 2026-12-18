@@ -4,7 +4,7 @@ import { createVoice } from './voice.js'
 import { approvalAvailability, createReplyCursor, createSpeechPlayer, createVoiceSubmitter, isDraftSpeech, playDraftSpeech } from './ui-state.js'
 import {
   element, icon, button, canConfirmDraft, emptyView, messageRow, taskRow, approvalCard, questionCard,
-  historyRow, projectFileRow, mailEntry, memoryEntry, traceRow, calendarView
+  historyRow, workspaceFileRow, mailEntry, memoryEntry, traceRow, calendarView
 } from './ui-view.js'
 
 const $ = id => document.getElementById(id)
@@ -36,6 +36,9 @@ let tempo = {tasks:[],documents:[],reminders:[],notifications:[],providers:[],se
 let historyFiles = {loaded:false,root:'',items:[],truncated:false}
 let historyFile = null
 let historyError = ''
+let historyRefreshTimer
+let historyEngineSource = ''
+let historyTempoSource = ''
 let tempoSearch = null
 let tempoEditing = null
 let editingMemory = null
@@ -420,6 +423,8 @@ function applyState(fresh) {
     },Math.max(0,expires-Date.now()+5))
   }
   renderHistorySidebar()
+  const historySource=JSON.stringify([state.tasks,state.calendarEvents,state.sent,state.history])
+  if(historySource!==historyEngineSource){historyEngineSource=historySource;scheduleHistoryRefresh()}
   $('mail-count').textContent=String(state.sent.length)
   $('mail-count').hidden=!state.sent.length
   draftView.update(state)
@@ -470,6 +475,8 @@ async function refreshTempo(render=true,quiet=false){
     const data=await tempoRequest('/api/tempo/state')
     tempo={...tempo,...data}
     if(!Array.isArray(tempo.reminders))tempo.reminders=[]
+    const historySource=JSON.stringify(tempo.tasks)
+    if(historySource!==historyTempoSource){historyTempoSource=historySource;scheduleHistoryRefresh()}
     renderVoiceRoles()
     if(render && panel){rendered.delete('panel');renderPanel()}
   } catch(error) {
@@ -483,21 +490,25 @@ function renderHistorySidebar(){
   const hasData=historyFiles.loaded || Boolean(historyError)
   panelNode.hidden=!hasData
   if(!hasData)return
-  root.textContent=historyFiles.root ? '本地工程目录 · '+historyFiles.root : ''
+  root.textContent=historyFiles.root ? '用户工作区 · '+historyFiles.root : ''
   if(historyError){
     list.replaceChildren(element('p','meta',historyError))
     return
   }
   const visible=historyFiles.items.slice(0,10)
-  const rows=visible.map(item=>projectFileRow(item,()=>void openHistoryFile(item.path)))
-  if(historyFiles.items.length>visible.length) rows.push(button('查看全部工程文件','plain-button small',()=>openPanel('history')))
+  const rows=visible.map(item=>workspaceFileRow(item,()=>void openHistoryFile(item.path)))
+  if(historyFiles.items.length>visible.length) rows.push(button('查看全部工作区文档','plain-button small',()=>openPanel('history')))
   else if(historyFiles.items.length) rows.push(button('在窗口中查看','plain-button small',()=>openPanel('history')))
-  if(!rows.length) rows.push(element('p','meta','没有可展示的工程文件。'))
+  if(!rows.length) rows.push(element('p','meta','没有可展示的文档。'))
   list.replaceChildren(...rows)
+}
+function scheduleHistoryRefresh(delay=900){
+  clearTimeout(historyRefreshTimer)
+  historyRefreshTimer=setTimeout(()=>void refreshHistoryFiles(),delay)
 }
 async function refreshHistoryFiles(){
   try {
-    const data=await tempoRequest('/api/tempo/project-files')
+    const data=await tempoRequest('/api/tempo/workspace-files')
     historyFiles={loaded:true,root:data.root || '',items:Array.isArray(data.items)?data.items:[],truncated:data.truncated===true}
     historyError=''
   } catch(error) {
@@ -509,7 +520,7 @@ async function refreshHistoryFiles(){
 }
 async function openHistoryFile(path){
   try {
-    historyFile=await tempoRequest('/api/tempo/project-files/content?path='+encodeURIComponent(path))
+    historyFile=await tempoRequest('/api/tempo/workspace-files/content?path='+encodeURIComponent(path))
     panel={kind:'history'}
     rendered.delete('panel')
     renderPanel()
@@ -527,6 +538,7 @@ async function tempoRun(work){
   try {
     await work()
     await refreshTempo(false,true)
+    scheduleHistoryRefresh()
     if(panel){rendered.delete('panel');renderPanel()}
   } catch(error) { showTempoError(error) }
 }
@@ -1213,7 +1225,7 @@ function renderPanel() {
   } else if (kind==='providers') {
     content.replaceChildren(tempoProviderPanel())
   } else if (kind==='history') {
-    const refresh=button('刷新目录','secondary small',()=>{historyFile=null;void refreshHistoryFiles()})
+    const refresh=button('刷新工作区','secondary small',()=>{historyFile=null;void refreshHistoryFiles()})
     if (historyFile) {
       const file=historyFile.file
       const info=[file.path,tempoDateTime(file.modifiedAt),file.size>=1024 ? Math.ceil(file.size/1024)+' KB' : file.size+' B'].filter(Boolean).join(' · ')
@@ -1221,19 +1233,19 @@ function renderPanel() {
         ? element('pre','file-preview',historyFile.text)
         : element('p','meta',historyFile.message || '这个文件没有可预览的文本。')
       content.replaceChildren(
-        element('div','action-row',button('返回工程文件','secondary small',()=>{historyFile=null;rendered.delete('panel');renderPanel()}),refresh),
+        element('div','action-row',button('返回工作区文档','secondary small',()=>{historyFile=null;rendered.delete('panel');renderPanel()}),refresh),
         element('h3','',file.name),
         element('p','meta',info),
         ...(historyFile.truncated ? [element('p','meta','文件较大，这里只显示前面的内容。')] : []),
         preview
       )
     } else {
-      const rows=source.items.map(item=>projectFileRow(item,()=>void openHistoryFile(item.path)))
+      const rows=source.items.map(item=>workspaceFileRow(item,()=>void openHistoryFile(item.path)))
       content.replaceChildren(
-        element('div','action-row',refresh,element('span','meta',source.root ? '真实读取本地工程目录' : '') ),
+        element('div','action-row',refresh,element('span','meta',source.root ? '来自用户工作区' : '') ),
         ...(historyError ? [element('p','meta',historyError)] : rows),
-        ...(source.truncated ? [element('p','meta','工程文件较多，仅显示前 1000 个。')] : []),
-        ...(!source.items.length && !historyError ? [emptyView('没有工程文件','当前工程目录没有可展示的文本或文档文件。')] : [])
+        ...(source.truncated ? [element('p','meta','文档较多，仅显示前 1000 个。')] : []),
+        ...(!source.items.length && !historyError ? [emptyView('没有工作区文档','当前用户工作区没有可展示的文本或文档文件。')] : [])
       )
     }
   } else if (kind==='trace') {

@@ -11,6 +11,7 @@ const folder=await mkdtemp(join(tmpdir(),'tempo-browser-'))
 Object.assign(process.env,{
   PORT:'0',
   VIKI_DB:join(folder,'tempo.sqlite'),
+  TEMPO_WORKSPACE_DIR:join(folder,'workspace'),
   VIKI_STEP_MS:'20',
   OPENAI_API_KEY:'',
   DEEPSEEK_API_KEY:'',

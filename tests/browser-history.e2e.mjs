@@ -1,11 +1,17 @@
 // Opt-in Chrome acceptance run for the shared conversation, drafts and simulated mailbox.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {mkdtemp, mkdir, writeFile, readdir, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {startDemo} from '../server/main.ts';
 
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.VIKI_PLAYWRIGHT || 'playwright');
-Object.assign(process.env, {VIKI_DB:':memory:', PORT:'0', VIKI_STEP_MS:'30', OPENAI_API_KEY:''});
+const workspace = await mkdtemp(join(tmpdir(), 'tempo-history-workspace-'));
+await mkdir(join(workspace, 'notes'), {recursive:true});
+await writeFile(join(workspace, 'notes', '我的计划.md'), '# 我的计划\n周五前完成项目评审。');
+Object.assign(process.env, {VIKI_DB:':memory:', PORT:'0', VIKI_STEP_MS:'30', OPENAI_API_KEY:'', TEMPO_WORKSPACE_DIR:workspace});
 
 const app = await startDemo();
 let browser;
@@ -19,7 +25,7 @@ try {
   const card = name => page.getByRole('dialog', {name, exact:true});
   const reply = page.locator('#chat-feed .message:not(.user) .message-text');
   const clickPanel = kind => page.locator('[data-panel="' + kind + '"]').click();
-  const openHistory = () => page.locator('#history-list').getByRole('button', {name:/在窗口中查看|查看全部工程文件/}).first().click();
+  const openHistory = () => page.locator('#history-list').getByRole('button', {name:/在窗口中查看|查看全部工作区文档/}).first().click();
   const closePanel = () => button('关闭窗口').click();
   const online = () => page.locator('#service-status').getByText('工作台在线').waitFor();
   const row = (name, subject) => page.locator('#task-list .task-item')
@@ -37,6 +43,15 @@ try {
     if (!await body.isVisible()) await summary.click();
     return body.innerText();
   }
+  async function waitForDraftCount(count) {
+    const dir = join(workspace, '时伴草稿');
+    for (let tries = 0; tries < 100; tries += 1) {
+      const names = await readdir(dir).catch(() => []);
+      if (names.filter(name => name.startsWith('邮件-') && name.endsWith('.md')).length >= count) return names;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('时伴草稿未自动写入用户工作区');
+  }
   function setTaskDate(taskId, iso) {
     const rows = app.db.prepare("SELECT id,data FROM viki_records WHERE kind='task'").all();
     for (const row of rows) {
@@ -53,21 +68,29 @@ try {
   const risk = '翻译审校可能推迟两天。';
   await page.goto('http://127.0.0.1:' + app.server.address().port);
   await online();
-  await page.locator('#history-root').getByText('本地工程目录').waitFor();
+  await page.locator('#history-root').getByText('用户工作区').waitFor();
   assert.equal(await page.locator('#history-list').getByText('Atlas 周报').count(),0);
   await openHistory();
-  await card('历史草稿').locator('.history-row').filter({hasText:'package.json'}).click();
+  await card('历史草稿').locator('.history-row').filter({hasText:'我的计划.md'}).click();
   const projectPreview = await card('历史草稿').locator('.file-preview').innerText();
-  assert.match(projectPreview, /"name": "tempo"/);
+  assert.match(projectPreview, /周五前完成项目评审/);
   await closePanel();
   await say('给 Maya 写一封邀请邮件，正文写：邀请你周五参加评审。');
   await maya.getByText('草稿就绪').waitFor();
+  await waitForDraftCount(1);
   const originalMaya = await bodyOf(maya);
   const mayaId = await maya.locator('.mail-body').locator('..').getAttribute('data-item');
   assert.ok(mayaId);
   assert.ok(!originalMaya.includes(risk));
   await say('另外给 Leo 写一封进展邮件，请使用示例项目资料');
   await leo.getByText('草稿就绪').waitFor();
+  const draftFiles = await waitForDraftCount(2);
+  const draftText = (await Promise.all(
+    draftFiles.filter(name => name.startsWith('邮件-') && name.endsWith('.md'))
+      .map(name => readFile(join(workspace, '时伴草稿', name), 'utf8'))
+  )).join('\n');
+  assert.match(draftText, /邀请/);
+  assert.match(draftText, /进展/);
   const originalLeo = await bodyOf(leo);
   const leoId = await leo.locator('.mail-body').locator('..').getAttribute('data-item');
   assert.ok(leoId);
@@ -138,7 +161,7 @@ try {
   await page.reload();
   await online();
   await openHistory();
-  await card('历史草稿').locator('.history-row').filter({hasText:'package.json'}).click();
+  await card('历史草稿').locator('.history-row').filter({hasText:'我的计划.md'}).click();
   assert.equal(await card('历史草稿').locator('.file-preview').innerText(), projectPreview);
   await closePanel();
   await say('上次我选了哪封？');
@@ -175,7 +198,9 @@ try {
   assert.equal(await mail.count(), 1);
   assert.match(await mail.innerText(), /leo@example\.test/);
   assert.deepEqual(errors, []);
-  console.log('浏览器通过：本地工程文件历史面板、两封草稿消歧、独立审批、昨日来源只读、刷新续接、澄清记忆遗忘、发送失败；已发箱仅有给 Leo 的一封。');
+  console.log('浏览器通过：用户工作区历史面板与自动保存、两封草稿消歧、独立审批、昨日来源只读、刷新续接、澄清记忆遗忘、发送失败；已发箱仅有给 Leo 的一封。');
 } finally {
-  try { await browser?.close(); } finally { await app.stop(); }
+  try { await browser?.close(); } finally {
+    try { await app.stop(); } finally { await rm(workspace, {recursive:true, force:true}); }
+  }
 }

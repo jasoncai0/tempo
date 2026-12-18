@@ -10,7 +10,7 @@
 - 语言模型、Embedding、语音识别、语音合成支持可插拔供应商；
 - 工作台“供应商”面板显示当前配置和能力状态，并可直接打开火山语音 Key、方舟 Key 申请页面；
 - 保留原有语音、邮件起草、发送确认、模拟邮箱、记忆、执行记录和评测能力；
-- “历史草稿”面板不再展示内置的示例草稿，而是读取本地工程目录里的真实文本、Markdown、Word 和 PDF 文件，支持列表、刷新和内容预览。
+- “历史草稿”面板不再展示内置示例，而是读取用户工作区里的文档；邮件草稿、日程和任务会自动写成 Markdown 保存在 `时伴草稿/` 下。
 
 设计与验收说明见[时伴扩展设计](docs/superpowers/specs/2026-12-18-shiban-extension-design.md)。
 
@@ -39,7 +39,7 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 - **全局对话**：原有文字与语音对话，继续支持邮件任务、日程查询和确认发送。
 - **日历**：新任务和日程的统一入口，支持创建、编辑、完成、删除；顶部可搜索任务、日程和文档；下方显示提醒通知和知识库。
 - **供应商**：查看语言模型、向量、语音识别、语音合成的供应商、模型和不可用原因；页面提供火山语音和方舟的 Key 申请按钮。
-- **历史草稿**：侧栏显示本地工程目录中的真实文件，点击后在工作窗口预览；默认目录为仓库根目录，可用 `TEMPO_PROJECT_DIR` 指定其他工程目录。
+- **历史草稿**：侧栏显示用户工作区中的真实文档，点击后在工作窗口预览；默认目录为 `~/Documents/时伴工作区`，可用 `TEMPO_WORKSPACE_DIR` 指定其他目录。生成的文件在 `时伴草稿/` 下，邮件草稿、日程和任务变更后自动更新。
 - **模拟邮箱、记忆、执行记录、评测后台**：保留原有能力。
 
 语音入口默认按供应商配置开启；没有语音密钥时仍可正常使用文字、任务、日程和文档。
@@ -83,7 +83,7 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 
 业务数据默认在 `data/viki.sqlite`。任务和日程使用 `tasks`、`calendar_events`、`reminders`、`notifications`、`documents`、`document_chunks`、`chunks`、`vec_chunks` 等表；`vec_chunks` 由 `sqlite-vec` 管理。索引写入由持久化任务队列驱动，重启后会继续处理未完成的索引。
 
-历史草稿直接读取本地工程文件，不写入数据库。默认读取仓库根目录；`TEMPO_PROJECT_DIR` 可指定另一个工程目录。读取时会跳过 `.git`、`node_modules`、`data`、构建产物、`.env`（保留 `.env.example`）、SQLite 数据库和符号链接；文本/文档文件可预览，二进制文件只显示信息。旧版本写入数据库的带 `example` 标记的演示草稿、记忆和示例事件会在启动时清理。
+历史草稿读取用户工作区中的文档，默认读取 `~/Documents/时伴工作区`；`TEMPO_WORKSPACE_DIR` 可指定另一个目录。服务会把邮件草稿、日程和广义任务自动写成 Markdown，放到工作区的 `时伴草稿/` 下，并用隐藏清单跟踪生成文件；任务或日程删除后，对应文件也会移除。扫描和预览会跳过 `node_modules`、`data`、`dist`、`coverage`、`.worktrees`、隐藏目录与隐藏文件、代码文件和符号链接；支持 `.md`、`.txt`、`.docx`、`.pdf` 的文字层。旧版本写入数据库的带 `example` 标记的演示草稿、记忆和示例事件会在启动时清理。
 
 当前工作台使用 `/api/tempo/`：
 
@@ -94,7 +94,7 @@ Ollama 不可用时，检索自动降级为关键词检索，任务和日程仍�
 - `GET /notifications`、`POST /notifications/:id/read`、`POST /scheduler/tick`
 - `GET|POST /documents`、`GET|DELETE /documents/:id`
 - `POST /voice/transcribe`、`POST /voice/speech`
-- `GET /project-files`、`GET /project-files/content?path=...`（本地工程文件列表与预览）
+- `GET /workspace-files`、`GET /workspace-files/content?path=...`（用户工作区文档列表与预览）
 
 调度器默认每 15 秒检查到期提醒，`TEMPO_SCHEDULER_MS` 可调整。设置 `TEMPO_MACOS_NOTIFICATIONS=1` 后会尝试发送 macOS 桌面通知；站内通知始终写入数据库。
 

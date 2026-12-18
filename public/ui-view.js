@@ -192,11 +192,11 @@ export function historyRow(item, open) {
     element('span','meta',item.recipient || '待补充',' · ',dateLabel(item.createdAt),' · v',String(item.revision))),icon('right'))
   return row
 }
-export function projectFileRow(file, open) {
+export function workspaceFileRow(file, open) {
   const row = button('','history-row',open)
   const size = file.size>=1024*1024 ? (file.size/1024/1024).toFixed(1)+' MB'
     : file.size>=1024 ? Math.ceil(file.size/1024)+' KB' : file.size+' B'
-  const location = file.path===file.name ? '工程根目录' : file.path
+  const location = file.path===file.name ? '工作区根目录' : file.path
   row.append(element('span','history-summary',element('strong','',file.name),
     element('span','meta',location,' · ',size,' · ',dateLabel(file.modifiedAt))),icon('right'))
   return row

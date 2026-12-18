@@ -8,7 +8,7 @@ import {join} from 'node:path'
 import {startDemo} from '../server/main.ts'
 
 const folder=await mkdtemp(join(tmpdir(),'viki-calendar-'))
-Object.assign(process.env,{PORT:'0',VIKI_DB:join(folder,'calendar.sqlite'),VIKI_STEP_MS:'20',OPENAI_API_KEY:''})
+Object.assign(process.env,{PORT:'0',VIKI_DB:join(folder,'calendar.sqlite'),TEMPO_WORKSPACE_DIR:join(folder,'workspace'),VIKI_STEP_MS:'20',OPENAI_API_KEY:''})
 let app=await startDemo()
 const url=()=>'http://127.0.0.1:'+app.server.address().port
 const {chromium}=createRequire(import.meta.url)(process.env.VIKI_PLAYWRIGHT || 'playwright')

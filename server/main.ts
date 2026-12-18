@@ -1,7 +1,8 @@
 import {DatabaseSync} from 'node:sqlite';
 import {createServer} from 'node:http';
-import {mkdirSync} from 'node:fs';
-import {dirname,resolve} from 'node:path';
+import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {dirname,join,resolve} from 'node:path';
+import {tmpdir} from 'node:os';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createEngine} from './engine.ts';
 import {createInbox} from './inbox.ts';
@@ -15,7 +16,8 @@ import {createProviderRegistry} from './tempo-providers.ts';
 import {createTempoIndexer} from './tempo-indexer.ts';
 import {createTempoService} from './tempo-service.ts';
 import {createTempoHttp} from './tempo-api.ts';
-import {createProjectFiles} from './project-files.ts';
+import {createWorkspaceFiles,resolveWorkspaceDirectory} from './workspace-files.ts';
+import {createWorkspaceDrafts} from './workspace-drafts.ts';
 import {execFile} from 'node:child_process';
 
 function desktopNotifier(){
@@ -54,7 +56,13 @@ export async function startDemo({systemHotkey=false}={}){
     const inbox = createInbox(db);
     const delayMs = integer(process.env.VIKI_STEP_MS, 2800, 0, 120000);
     let publish = () => {};
-    const engine = createEngine({db, decide, emit:() => publish(), delayMs});
+    const ephemeralWorkspace = !process.env.TEMPO_WORKSPACE_DIR && file === ':memory:';
+    const workspaceDirectory = ephemeralWorkspace
+      ? mkdtempSync(join(tmpdir(), 'tempo-workspace-'))
+      : resolveWorkspaceDirectory();
+    const workspaceFiles = createWorkspaceFiles(workspaceDirectory);
+    let syncWorkspace = () => {};
+    const engine = createEngine({db, decide, emit:() => {publish(); syncWorkspace();}, delayMs});
     const tempo = openTempoStore(db, {vectorDimension: providers.embedding.dimension});
     const indexer = createTempoIndexer(tempo, providers.embedding);
     const tempoService = createTempoService({store:tempo,embedder:providers.embedding,indexer,llm:providers.llm});
@@ -62,8 +70,13 @@ export async function startDemo({systemHotkey=false}={}){
       notify: desktopNotifier(),
       intervalMs: integer(process.env.TEMPO_SCHEDULER_MS, 15000, 1000, 3600000)
     });
-    const projectFiles = createProjectFiles(process.env.TEMPO_PROJECT_DIR || fileURLToPath(new URL('../', import.meta.url)));
-    const tempoHttp = createTempoHttp(tempoService, providers, {scheduler, projectFiles});
+    const workspaceDrafts = createWorkspaceDrafts({files: workspaceFiles, db, tempo});
+    const workspace = {
+      ...workspaceFiles,
+      sync: () => workspaceDrafts.sync(),
+      schedule: () => workspaceDrafts.schedule()
+    };
+    const tempoHttp = createTempoHttp(tempoService, providers, {scheduler, workspace});
     const http = createDemoHttp({
       engine, inbox, tempo:tempoHttp, server,
       handleVoice:(req,res,path)=>handleVoice(req,res,path,{providers}),
@@ -77,17 +90,24 @@ export async function startDemo({systemHotkey=false}={}){
       })
     });
     publish = http.publish;
+    syncWorkspace = () => workspaceDrafts.schedule();
+    await workspaceDrafts.sync().catch(error => console.error('历史草稿初始化失败：' + error.message));
     scheduler.start();
     const address = http.server.address();
     console.log('时伴（Tempo）已启动：http://127.0.0.1:' + (typeof address === 'object' ? address?.port : port) + '/');
+    console.log('历史草稿目录：' + workspaceDirectory);
     void http.recover().catch(() => console.error('仍有待恢复的发言，请在页面核对任务状态'));
     async function stop() {
+      syncWorkspace = () => {};
       scheduler.stop();
+      await workspaceDrafts.sync().catch(() => {});
+      await workspaceDrafts.stop();
       await http.close();
       engine.close();
       db.close();
+      if (ephemeralWorkspace) rmSync(workspaceDirectory, {recursive: true, force: true});
     }
-    return {...http, db, engine, tempo, tempoService, providers, scheduler, projectFiles, stop};
+    return {...http, db, engine, tempo, tempoService, providers, scheduler, workspaceFiles, workspaceDrafts, workspaceDirectory, stop};
   } catch(error) {
     opened?.close();
     server.close();
