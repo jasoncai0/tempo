@@ -30,11 +30,6 @@ export function deliveryInquiry(raw:string, previous:Row|undefined, getTasks:()=
   return {topic,choice,priorIds:prior?.taskIds || (previous?.operationId && previous?.taskId?[previous.taskId]:undefined)}
 }
 
-// Cover unexpected model phrasings too. A free-form chat response is never evidence of a rejection.
-export function claimsDeliveryFailure(reply:string) {
-  return /(?:邮箱|收件|邮件|服务器|smtp|发件|投递|发送|寄送|对方).{0,15}(?:拒绝|拒收|退信|失败|被退回|已满|不存在)|(?:退信|错误(?:代)?码|SMTP)\s*(?:是|为|[:：])?\s*[45]\d\d|(?:收到|出现|产生).{0,5}退信|(?:mail|message|delivery|server).{0,18}(?:bounced|rejected|failed)/i.test(reply)
-}
-
 const label=(task:Row)=>[task.recipient,task.subject].filter(Boolean).join(' · ')
 const addressPattern=/[\w.%+-]+@[\w.-]+\.[a-z]{2,}/ig
 function targetRows(raw:string,tasks:Row[]) {

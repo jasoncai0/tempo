@@ -373,6 +373,7 @@ test('negative memory requests and missing cancellation targets never create or 
 
 test('model-backed routing creates drafts for new wording, sees source versions, and cannot bypass tools in chat',async t=>{
   const h=setup(t,{decide:async({kind,input})=>{
+    if(kind==='replyReview')return {safe:false,reason:'本轮聊天没有执行发送',reply:'我还没有发送邮件。'}
     if(kind==='route')return input.text==='替我跟合作方同步本周状况，请使用示例项目资料'?{intent:'new',recipient:'Maya',subject:'合作方同步',requirement:input.text}:{intent:'chat',reply:'我已经把邮件发给 Maya 了。'}
     if(kind==='step')return {action:input.allowed[0],sourceId:input.availableSourceIds[0]}
     if(kind==='compose')return {body:'Maya，你好！\n'+input.evidence.join('')+'\n合作事项供你参考。'}
@@ -489,6 +490,7 @@ test('a default for weekly reports does not change a progress email and survives
 test('repeating evidence never permits an invented fact or a receipt-free delivery claim',async t=>{
   const h=setup(t,{decide:async({kind,input})=>{
     if(kind==='compose') return {body:input.evidence.join('')+'该项目已经完成融资一千万元。'}
+    if(kind==='replyReview') return {safe:false,reason:'本轮没有发送或回执',reply:'我还没有发送，也没有收到回执。'}
     if(kind==='route') return {intent:'chat',reply:'收件人已经收到邮件。'}
     return null
   }})
@@ -498,6 +500,45 @@ test('repeating evidence never permits an invented fact or a receipt-free delive
   await h.say('刚才的结果怎样')
   assert.doesNotMatch(h.state().messages.at(-1).text,/收到邮件/)
   assert.equal(h.state().sent.length,0)
+})
+
+test('model reply review keeps a capability answer that mentions send confirmation, receipts or bounces',async t=>{
+  let seen:any
+  const answer='我可以帮你起草和修改邮件，也支持发送前确认、查看投递结果、回执和退信记录。'
+  const h=setup(t,{decide:async({kind,input})=>{
+    if(kind==='replyReview'){seen=input;return {safe:true,reason:'只是介绍能力，没有声称已执行操作'}}
+    if(kind==='route')return {intent:'chat',reply:answer}
+    return null
+  }})
+  await h.say('你平时怎么处理邮件？')
+  const state=h.state()
+  assert.equal(state.messages.at(-1).text,answer)
+  assert.equal(state.trace.filter(e=>e.type==='chat.reply.filtered').length,0)
+  assert.ok(seen,'模型回复应交给 replyReview 审查')
+  assert.equal(seen.intent,'chat')
+  assert.equal(seen.draft,answer)
+})
+
+test('model reply review rewrites a false delivery claim and records chat.reply.filtered',async t=>{
+  let seen:any
+  const h=setup(t,{decide:async({kind,input})=>{
+    if(kind==='replyReview'){seen=input;return {safe:false,reason:'本轮仅为聊天，没有发送操作',reply:'我还没有发送这封邮件。'}}
+    if(kind==='route')return {intent:'chat',reply:'我已经把邮件发给 Maya 了。'}
+    return null
+  }})
+  await h.say('给我讲讲你刚做了什么。')
+  const state=h.state()
+  assert.equal(state.messages.at(-1).text,'我还没有发送这封邮件。')
+  assert.equal(state.sent.length,0)
+  assert.equal(state.approvals.length,0)
+  const filtered=state.trace.find(e=>e.type==='chat.reply.filtered')
+  assert.ok(filtered)
+  assert.equal(filtered.turnId,state.messages.find(m=>m.role==='user').id)
+  assert.equal(filtered.intent,'chat')
+  assert.equal(filtered.original,'我已经把邮件发给 Maya 了。')
+  assert.equal(filtered.reply,'我还没有发送这封邮件。')
+  assert.match(filtered.reason,/没有发送|未发送|聊天/)
+  assert.ok(seen)
 })
 
 test('an ambiguous recipient change immediately retires the old approval until the new address is resolved',async t=>{

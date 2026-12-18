@@ -5,10 +5,10 @@ import {rejectSend,directoryRequest,rereadRequest,spokenNumber,previewText,quest
 import { createTurnQueue, type TurnHint } from './dispatch.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { openStore, uid, type RecordData } from './engine-store.ts'
-import { contacts, contactFor, canonicalNames, projectSources, toolsSpec, versions, quickRoute, validatedRoute, routePrompt, stepPrompt, composePrompt, makeEvidence, composeLocal, draftFraming, groundedBody } from './engine-skill.ts'
+import { contacts, contactFor, canonicalNames, projectSources, toolsSpec, versions, quickRoute, validatedRoute, routePrompt, stepPrompt, composePrompt, replyReviewPrompt, makeEvidence, composeLocal, draftFraming, groundedBody } from './engine-skill.ts'
 
 import {departurePlan, departureReply} from './departure-time.ts'
-import {deliveryInquiry, deliveryReport, refusalExplanation, claimsDeliveryFailure} from './delivery-status.ts'
+import {deliveryInquiry, deliveryReport, refusalExplanation} from './delivery-status.ts'
 import {draftContent, explicitAddition, explicitBodyReplacement, isContentAnswer, isTransferAction} from './draft-content.ts'
 import {openDraftDocuments,draftPresentation,readDraftRequest,draftDescription,matchDraftChoices} from './draft-presentation.ts'
 import {calendarRequest,calendarPlanFromRoute,calendarQuestion,calendarAnswer,eventTimes,calendarTimeRange,calendarGuard,type CalendarPlan,type CalendarGuardEvent,type CalendarFreeSlot} from './calendar.ts'
@@ -806,7 +806,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     }
 
   }
-  function apply(route:any,raw:string,turnId:string):any {
+  function apply(route:any,raw:string,turnId:string,replyReview?:any):any {
     switch(route.intent) {
       case 'readDraft':return requestDraftRead(route.query,turnId)
       case 'calendar':return calendar(route.plan,turnId)
@@ -830,9 +830,8 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       case 'chat':
       case 'clarify': {
         const message=textValue(route.reply,600)
-        const claimsEffect=/(?:已经?|刚刚|刚才|成功|替你|帮你).{0,25}(?:发给|发出|发送|投递|寄出|收到|收妥|送达|记住|保存|删除|修改|完成|弄好了|处理好了|读[过完]?|查[到完])|(?:发给|发出|发送|投递|寄出|收到|送达|存好|改好|删掉|处理好).{0,14}(?:成功|完毕|了[。！! ]*$)|(?:收到|收到了|收妥).{0,10}(?:邮件|信件|回执)|\b(?:sent|delivered|received|saved|approved|deleted)\b/i.test(message)
-        // Ordinary chat cannot announce tool outcomes in the absence of a receipt.
-        return say(message&&!claimsEffect&&!claimsDeliveryFailure(message)?message:'可以告诉我想起草什么邮件，或指定要查看的草稿。',{turnId})
+        if(replyReview?.filtered)event('chat.reply.filtered','模型审查发现回复包含未经执行的完成声明，已改写回复。',{turnId,intent:route.intent,...replyReview.filtered})
+        return say(message||'可以告诉我想起草什么邮件，或指定要查看的草稿。',{turnId})
       }
       case 'avoidMemory':return say('这项要求只用于本次对话。',{turnId})
       case 'remember': {
@@ -1053,6 +1052,21 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     } catch { if(!closed) tx(()=>event('model.unavailable','语义服务暂不可用，本轮采用示例规则。',{turnId:message.id})) }
     return fast||fallbackRoute(raw)
   }
+  async function reviewReply(route:any,raw:string) {
+    const draft=textValue(route?.reply,600)
+    if(!decide||!draft||!['chat','clarify'].includes(route?.intent))return null
+    try {
+      const review=await decide({kind:'replyReview',instructions:replyReviewPrompt,input:{intent:route.intent,user:raw,draft,actions:[]}})
+      if(!review||review.safe!==false)return null
+      const reply=textValue(review.reply,600)||'我还没有执行这个操作。需要的话，我先帮你起草或确认下一步。'
+      return {
+        route:{...route,reply},
+        filtered:{original:draft,reply,reason:textValue(review.reason,300)||'模型判断回复包含未经执行的完成声明'}
+      }
+    } catch {
+      return null
+    }
+  }
   function enqueue(messageId:string) {
     if(inFlight.has(messageId))return inFlight.get(messageId)!
     const hint=dispatchHint(userMessage(messageId)!)
@@ -1067,13 +1081,14 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
         connectionId:message.connectionId,
       }, async()=>{
         const route=await resolveRoute(message)
+        const reviewed=await reviewReply(route,message.rawText||message.text)
         if(closed)return {intent:route.intent,closed:true}
         try {
           tx(()=>{
             const current=userMessage(messageId)!
             if(current.delivery==='done')return
             event('turn.routed','已解析用户意图。',{turnId:current.id,intent:route.intent,inboxPriority:hint.priority,...versions})
-            apply(route,current.text,current.id)
+            apply(reviewed?.route??route,current.text,current.id,reviewed)
             save('message',{...userMessage(current.id),delivery:'done',intent:route.intent,processedAt:stamp()})
             event('turn.completed','本轮发言已处理。',{turnId:current.id,openQuestions:pendingQuestions().length})
             compact()

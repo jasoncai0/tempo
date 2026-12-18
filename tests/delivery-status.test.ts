@@ -7,7 +7,10 @@ import {createEngine} from '../server/engine.ts'
 
 function mailbox(t, delayMs=2) {
   const db=new DatabaseSync(':memory:')
-  const engine=createEngine({db,delayMs,decide:async ({kind})=>kind==='route'?{intent:'chat',reply:'邮箱服务器拒绝了邮件，SMTP 550，收件箱已满。'}:null})
+  const engine=createEngine({db,delayMs,decide:async ({kind})=>{
+    if(kind==='replyReview')return {safe:false,reason:'本轮没有工具依据的退信或失败记录',reply:'目前没有退信或投递失败的记录。'}
+    return kind==='route'?{intent:'chat',reply:'邮箱服务器拒绝了邮件，SMTP 550，收件箱已满。'}:null
+  }})
   t.after(()=>{engine.close();db.close()})
   const state=()=>engine.snapshot()
   const act=(type,fields={})=>engine.act({type,...fields})
@@ -153,6 +156,7 @@ test('a unique historical refusal and a later acceptance can be found after subs
 test('unsolicited model claims cannot invent a refusal on unrelated chat',async t=>{
   const h=mailbox(t)
   assert.doesNotMatch(await h.say('我们随便聊聊吧'),invented)
+  assert.ok(h.state().trace.some(e=>e.type==='chat.reply.filtered'&&e.reply==='目前没有退信或投递失败的记录。'))
   assert.equal(h.state().tasks.length,0)
 })
 
