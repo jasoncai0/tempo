@@ -818,3 +818,88 @@ test('intent agent retries when a calendar intent omits calendar fields', async 
   assert.equal(calls, 2)
   assert.equal(state.calendarEvents[0].description, '测试提醒功能')
 })
+
+test('intent agent chooses the referenced pending calendar question instead of a rule directory', async t => {
+  const db = new DatabaseSync(':memory:')
+  const now = () => Date.parse('2026-12-18T21:30:00+08:00')
+  let engine = createEngine({db, now, delayMs: 1})
+  t.after(() => { engine.close(); db.close() })
+  const say = (text: string) => engine.submit({id: randomUUID(), text})
+  const until = async (pred: (state: any) => boolean) => {
+    const end = Date.now() + 4000
+    while (!pred(engine.snapshot()) && Date.now() < end) await sleep(3)
+    const state = engine.snapshot()
+    assert.ok(pred(state), JSON.stringify(state.questions))
+    return state
+  }
+  await say('帮我安排今天晚上11点到11点半的会议，内容是测试提醒功能。')
+  await until(state => state.calendarEvents.length === 1)
+  await say('给小林写一封 Atlas 项目周报')
+  await until(state => state.questions.some((question: any) => question.kind === 'contact'))
+  await say('帮我安排一个今天晚上11点15分到11点45分的会议，会议内容《如何使用agent》')
+  const ready = await until(state => state.questions.filter((question: any) => question.kind === 'calendar').length === 1 && state.questions.length === 2)
+  const conflict = ready.questions.find((question: any) => question.kind === 'calendar')
+  const keep = conflict.choices.find((choice: any) => choice.value === 'keep' || choice.id.includes('keep') || /仍然/.test(choice.label))
+  assert.ok(keep)
+
+  engine.close()
+  let calls = 0
+  const llm: any = {
+    capability: 'llm', id: 'fake', model: 'fake-model', available: true,
+    async chat() {
+      calls++
+      return {content: '', model: 'fake-model', toolCalls: [
+        {id: 'call-choose', function: {name: 'submit_intent', arguments: JSON.stringify({
+          intent: 'choose', questionId: conflict.id, choiceId: keep.id
+        })}}
+      ]}
+    }
+  }
+  engine = createEngine({
+    db, now, delayMs: 1, llm,
+    decide: async () => { throw new Error('明确指代的待确认问题应由 Agent Loop 处理') }
+  })
+  await say('仍然添加，取消之前11点到11:30的会议。')
+  const state = await until(item => item.calendarEvents.length === 2)
+  assert.equal(calls, 1)
+  assert.equal(state.questions.length, 1)
+  assert.doesNotMatch(state.messages.at(-1)!.text, /请先指出/)
+})
+
+test('semantic intent loop runs before the legacy focus and read rules', async t => {
+  const db = new DatabaseSync(':memory:')
+  let engine = createEngine({db, delayMs: 1})
+  t.after(() => { engine.close(); db.close() })
+  const say = (text: string) => engine.submit({id: randomUUID(), text})
+  const until = async (pred: (state: any) => boolean) => {
+    const end = Date.now() + 4000
+    while (!pred(engine.snapshot()) && Date.now() < end) await sleep(3)
+    const state = engine.snapshot()
+    assert.ok(pred(state), JSON.stringify(state.messages.slice(-2)))
+    return state
+  }
+  await say('给 Maya 写一封项目周报，请使用示例项目资料。')
+  await until(state => state.tasks.some((task: any) => task.subject === '项目周报' && task.status === 'draft'))
+
+  engine.close()
+  let calls = 0
+  const llm: any = {
+    capability: 'llm', id: 'fake', model: 'fake-model', available: true,
+    async chat() {
+      calls++
+      return {content: '', model: 'fake-model', toolCalls: [
+        {id: 'call-chat', function: {name: 'submit_intent', arguments: JSON.stringify({
+          intent: 'chat', reply: '模型判断这句话是查看说明，不是切换任务。'
+        })}}
+      ]}
+    }
+  }
+  engine = createEngine({
+    db, delayMs: 1, llm,
+    decide: async () => { throw new Error('语义路由应由 Agent Loop 判断') }
+  })
+  await say('看看 项目周报')
+  const state = await until(item => item.messages.at(-1)?.text.includes('模型判断这句话'))
+  assert.equal(calls, 1)
+  assert.match(state.messages.at(-1)!.text, /不是切换任务/)
+})

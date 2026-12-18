@@ -216,6 +216,9 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   }
   const candidates=(rows:any[])=>rows.map(t=>({id:t.id,label:taskLabel(t),revision:t.revision}))
   function calendar(plan:CalendarPlan,turnId:string,sourceTurnId=turnId,options:{allowConflict?:boolean}={}){
+    // A new calendar turn supersedes older calendar clarifications instead of
+    // leaving two questions open for the same calendar flow.
+    for(const stale of pendingQuestions().filter(q=>q.kind==='calendar'))save('question',{...stale,status:'superseded'})
     const missing=calendarQuestion(plan,now())
     if(missing)return question('calendar',missing.prompt,missing.choices,{plan,field:missing.field,turnId,sourceTurnId})
     if(plan.action==='query'){
@@ -258,12 +261,12 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
   function answerCalendar(q:any,raw:string,turnId:string,choice?:any){
     const {plan,field,sourceTurnId}=q.payload
     if(field==='conflict'){
-      const decision=String(choice?.value||choice?.label||raw)
-      if(/^(?:仍然|还是|继续|照常|保持|确认|添加|加上|keep)$/i.test(decision.trim())){
+      const decision=String(choice?.value||choice?.label||raw).trim()
+      if(/^(?:仍然添加|还是添加|继续添加|照常添加|仍然|还是|继续|照常|保持|确认|添加|加上|keep)(?:$|[\s，,。！!；;：:])/i.test(decision)){
         rememberChoice(q,choice||{id:'custom',label:raw},raw,turnId,!choice)
         return calendar(plan,turnId,sourceTurnId,{allowConflict:true})
       }
-      if(/^(?:取消|算了|不要|不要添加|不添加|放弃|不加|不加入|cancel)$/i.test(decision.trim())){
+      if(/^(?:不要添加|不添加|不加入|不加|取消|算了|不要|放弃|cancel)(?:$|[\s，,。！!；;：:])/i.test(decision)){
         rememberChoice(q,choice||{id:'custom',label:raw},raw,turnId,!choice)
         return say('已取消，这个日程没有加入日历。',{turnId})
       }
@@ -691,7 +694,8 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     const contentAnswer=pending.some(item=>item.kind==='content') && isContentAnswer(raw) && (!bound||!q||q.kind==='content')
     const readAnswer=pending.some(item=>item.kind==='draftRead'&&matchDraftChoices(draftDescription(value).target,item.choices).length>0)
     const classifier=quickRoute(raw,false)
-    const calendarResponse=(!classifier||/^(?:标题|主题|名称)/.test(raw))&&pending.some(item=>item.kind==='calendar'&&(!bound||item.id===bound)&&calendarAnswer(item.payload.plan,item.payload.field,raw,now()))
+    const calendarMatches=pending.filter(item=>item.kind==='calendar'&&(!bound||item.id===bound)&&calendarAnswer(item.payload.plan,item.payload.field,raw,now()))
+    const calendarResponse=(!classifier||/^(?:标题|主题|名称)/.test(raw))&&calendarMatches.length>0
     const direct=calendarResponse||readAnswer||contentAnswer||needsAddress||exact||number!==undefined||isOtherAnswer(raw)||Boolean(addr&&pending.some(item=>['contact','recipient','target'].includes(item.kind)))
     const namesObject=/那(?:一)?[封条位]|的(?:邮件|草稿|周报|邀请)|^(?:是|给|我选|收件人是)/.test(raw)
     const asking=/什么|怎么样|为什么|如何|[吗么？?][。！!\s]*$/.test(raw)
@@ -699,8 +703,20 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       namesObject&&relevantRows(raw,q.choices.map(c=>({...c,subject:c.label}))).length)
     if(!explicit&&!direct&&!related)return
     if(m.cardContextMismatch || explicit&&!bound)return {intent:'staleQuestion'}
-    if(!bound&&pending.length!==1)return {intent:'questionDirectory'}
+    if(!bound&&pending.length!==1) {
+      // A calendar answer that matches exactly one open calendar question is an
+      // explicit reference; unrelated open tasks must not turn it into a directory.
+      if(calendarResponse&&calendarMatches.length===1)return {intent:'answerQuestion',questionId:calendarMatches[0].id}
+      return {intent:'questionDirectory'}
+    }
     return {intent:'answerQuestion',questionId:bound||q?.id}
+  }
+  function validModelChoice(route:any) {
+    const pending=pendingQuestions()
+    const q=route.questionId?pending.find(item=>item.id===route.questionId):pending.length===1?pending[0]:undefined
+    if(!q)return false
+    if(route.choiceId && !q.choices.some((choice:any)=>choice.id===route.choiceId))return false
+    return true
   }
   function spokenTask(t:any) {return {id:t.id,revision:t.revision,status:t.status,readCount:t.readCount}}
   function explain(t:any) {
@@ -823,9 +839,9 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       case 'choose': {
         const pending=pendingQuestions()
         const msg=userMessage(turnId)
-        if(!msg?.questionId&&!msg?.replyTo&&pending.length>1)return readDirectory(turnId,openCards().filter(c=>c.questionId))
-        if(msg?.segmentIds?.length&&!msg?.questionId&&(msg?.approvalId||pending.length!==1))return readDirectory(turnId)
         const explicitId=msg?.questionId||msg?.replyTo||route.questionId
+        if(!explicitId&&pending.length>1)return readDirectory(turnId,openCards().filter(c=>c.questionId))
+        if(msg?.segmentIds?.length&&!explicitId&&(msg?.approvalId||pending.length!==1))return readDirectory(turnId)
         if(!explicitId&&pending.length>1) return say('还有多个问题待答，请选择对应问题中的选项。',{turnId})
         const q=explicitId?get('question',explicitId):pending.at(-1)
         if(!q||q.status!=='pending')return readCard(undefined,turnId)
@@ -930,25 +946,25 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       const reply=delivery?'目前只能投递到模拟邮箱，无法代发手机短信。':content.facts.length?content.facts.join(''):'短信想告诉对方什么？可以说“帮我写一条短信，正文是……”并补充要点。'
       return {intent:'chat',reply}
     }
-    const read=readDraftRequest(raw)
-    if(read)return {intent:'readDraft',query:read}
     const instruction=sendInstruction(raw)
     if(instruction && !message.questionId && (instruction.kind!=='send'||permission().enabled))return {intent:'authorizeSend',instruction}
-    const previous=precedingMessage.get(message.id)
-    const inquiry=deliveryInquiry(canonicalNames(raw),!message.questionId&&!message.replyTo&&previous?JSON.parse(previous.data as string):undefined,tasks)
-    if(inquiry)return {intent:'deliveryStatus',query:inquiry}
-    const clarifying=clarificationRoute(message)
-    if(clarifying)return clarifying
     const card=cardRoute(message)
     if(card)return card
-    const plan=departurePlan(raw,()=>{
-      const previous=previousUser.get(message.id)
-      return previous && JSON.parse(previous.data as string).departurePlan
-    })
-    if(plan)return {intent:'departureTime',plan}
-    const lookup=raw.match(/^(?:请|帮我)?(?:看看|看下|查看|查一下|打开|找一下)\s*([^，。！？?]{1,40})(?:[。！？?])?$/)?.[1]?.trim()
-    if(lookup && tasks().some(t=>t.subject.includes(lookup))) return {intent:'focus',target:lookup}
     const pending=pendingQuestions(), questionId=message.questionId||message.replyTo
+    const specificIntent=()=>{
+      const read=readDraftRequest(raw)
+      if(read)return {intent:'readDraft',query:read}
+      const previous=precedingMessage.get(message.id)
+      const inquiry=deliveryInquiry(canonicalNames(raw),!message.questionId&&!message.replyTo&&previous?JSON.parse(previous.data as string):undefined,tasks)
+      if(inquiry)return {intent:'deliveryStatus',query:inquiry}
+      const plan=departurePlan(raw,()=>{
+        const last=previousUser.get(message.id)
+        return last && JSON.parse(last.data as string).departurePlan
+      })
+      if(plan)return {intent:'departureTime',plan}
+      const lookup=raw.match(/^(?:请|帮我)?(?:看看|看下|查看|查一下|打开|找一下)\s*([^，。！？?]{1,40})(?:[。！？?])?$/)?.[1]?.trim()
+      if(lookup && tasks().some(t=>t.subject.includes(lookup))) return {intent:'focus',target:lookup}
+    }
 
     // Semantic intent recognition is itself an Agent Loop: the model may inspect
     // live task/calendar/memory state through tools, then commits one route.
@@ -964,16 +980,34 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
           historyContext:historyContext(),
         }})
         const route=validatedRoute(proposed)
-        if(route?.intent==='choose') return fallbackRoute(raw)
-        if(route?.intent==='calendar') {
+        if(route?.intent==='choose') {
+          if(validModelChoice(route)) return route
+        } else if(route?.intent==='calendar') {
           const calendarPlan=calendarPlanFromRoute(route,raw,now())
           if(calendarPlan) return {...route,plan:calendarPlan}
           return {intent:'clarify',reply:'请补充要查询或添加的日期或时间。'}
-        }
-        if(route) return route
+        } else if(route?.intent==='readDraft') {
+          const specific=specificIntent()
+          if(specific?.intent==='readDraft') return {...route,query:specific.query}
+        } else if(route?.intent==='deliveryStatus') {
+          const specific=specificIntent()
+          if(specific?.intent==='deliveryStatus') return {...route,query:specific.query}
+        } else if(route?.intent==='departureTime') {
+          const specific=specificIntent()
+          if(specific?.intent==='departureTime') return {...route,plan:specific.plan}
+        } else if(route?.intent==='focus') {
+          if(route.target) return route
+          const specific=specificIntent()
+          if(specific?.intent==='focus') return {...route,target:specific.target}
+          return route
+        } else if(route) return route
       } catch { if(!closed) tx(()=>event('model.unavailable','语义服务暂不可用，本轮采用示例规则。',{turnId:message.id})) }
     }
 
+    const specific=specificIntent()
+    if(specific)return specific
+    const clarifying=clarificationRoute(message)
+    if(clarifying)return clarifying
     const calendarPlan=calendarRequest(raw,now())
     if(calendarPlan)return {intent:'calendar',plan:calendarPlan}
     const compoundEdit=decide && fast?.intent==='edit' && /[,，；;、]|同时|并且|顺便/.test(raw)

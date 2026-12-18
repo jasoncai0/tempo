@@ -119,3 +119,22 @@ test('model calendar fields override the local parser title and preserve descrip
   assert.equal(plan?.end?.minute,22*60+30)
   assert.equal(plan?.date,'2026-12-18')
 })
+
+test('a newer calendar request supersedes stale calendar questions and a specific conflict answer is accepted beside a parallel task',async t=>{
+  const h=setup(t)
+  await h.say('帮我安排今天晚上11点到11点半的会议，内容是测试提醒功能。')
+  await h.say('帮我安排一个晚上，今天晚上11:15到12点的会议。会议内容《如何使用agent》')
+  assert.equal(h.state().questions.length,1)
+  await h.say('给小林写一封 Atlas 项目周报')
+  assert.equal(h.state().questions.length,2)
+  await h.say('帮我安排一个今天晚上11点15分到11点45分的会议，会议内容《如何使用agent》')
+  const questions=h.state().questions
+  assert.equal(questions.length,2)
+  assert.equal(questions.filter(q=>/冲突/.test(q.text)).length,1)
+  assert.equal(questions.filter(q=>/联系人/.test(q.text)).length,1)
+  await h.say('仍然添加，取消之前11点到11:30的会议。')
+  assert.equal(h.state().questions.length,1)
+  assert.match(h.state().questions[0]!.text,/联系人/)
+  assert.ok(h.state().calendarEvents.some(e=>e.startAt==='2026-12-11T15:15:00.000Z'))
+  assert.doesNotMatch(h.state().messages.at(-1)!.text,/请先指出要回答哪个问题/)
+})
