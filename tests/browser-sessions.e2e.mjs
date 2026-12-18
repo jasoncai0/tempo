@@ -57,6 +57,7 @@ try{
   assert.equal(await page.locator('#task-list .task-item').count(),0,'新会话不应显示旧会话的任务')
   await openSessions()
   assert.equal(await page.locator('#session-list .session-item').count(),2)
+  assert.equal((await page.locator('#session-list').innerText()).includes('null'),false,'无消息会话不应显示 null 占位')
   await page.locator('#close-session-dialog').click()
   await page.locator('#session-dialog').waitFor({state:'hidden'})
 

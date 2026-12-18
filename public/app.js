@@ -413,9 +413,11 @@ function sessionRow(session) {
     else if (!active) void selectSession(session.id)
   })
   const meta=[`${session.messageCount || 0} 条`,dateLabel(session.updatedAt),archived?'已归档':''].filter(Boolean).join(' · ')
-  open.append(element('span','session-name',title),
+  open.append(...[
+    element('span','session-name',title),
     session.preview ? element('span','session-preview',session.preview) : null,
-    element('span','session-meta',meta))
+    element('span','session-meta',meta)
+  ].filter(Boolean))
   open.disabled=locked || (active && !archived)
   open.setAttribute('aria-label',archived ? '恢复并打开会话 '+title : active ? '当前会话 '+title : '打开会话 '+title)
   if (active) open.setAttribute('aria-current','page')
