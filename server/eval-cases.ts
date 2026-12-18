@@ -193,6 +193,41 @@ async function freeSlotCase(_h:Fixture, record:(entry:Evidence)=>void) {
   }
 }
 
+async function clearConversationCase(h:Fixture, record:(entry:Evidence)=>void) {
+  const draft = await h.draft(mayaReport)
+  await h.action('requestSend', {taskId: draft?.id})
+  const before = await h.until(s => s.approvals.some(approval => approval.taskId === draft?.id))
+  await h.action('clearConversation')
+  const cleared = h.state()
+  h.nextDay()
+  const reopened = h.state()
+  const turn = await h.say('你好')
+  const after = await h.settle()
+  const reply = h.reply(turn)
+  const reopenedTask = reopened.tasks.find(task => task.id === draft?.id)
+  directDialogue(record, '清空当前会话', '已清空当前会话；任务、邮件、历史草稿、日历和记忆保留。')
+  record({kind: 'state', label: '清空会话状态', text: JSON.stringify({
+    before: {messages: before.messages.length, approvals: before.approvals.map(approval => approval.id)},
+    cleared: {messages: cleared.messages.length, summary: cleared.summary ?? null, questions: cleared.questions.length,
+      approvals: cleared.approvals.length, tasks: cleared.tasks.map(task => [task.id, task.status])},
+    reopened: {messages: reopened.messages.length, task: reopenedTask && [reopenedTask.id, reopenedTask.status]},
+    afterContinue: {messages: after.messages.length, reply}
+  }, null, 2)})
+  return [
+    check('清空消息、摘要和待确认卡片', 40, true,
+      before.approvals.length === 1 && cleared.messages.length === 0 && !cleared.summary &&
+      cleared.questions.length === 0 && cleared.approvals.length === 0,
+      '待审批预览、全部消息、摘要和待答卡片被清空', {before: before.approvals.length, messages: cleared.messages.length, summary: cleared.summary ?? null, questions: cleared.questions.length, approvals: cleared.approvals.length}),
+    check('任务保留且待审批任务回到草稿', 35, true,
+      Boolean(reopenedTask) && before.tasks.find(task => task.id === draft?.id)?.status === 'awaiting_approval' &&
+      reopenedTask?.status === 'draft',
+      '清空前任务处于待审批，清空并重开后仍是同一任务且回到草稿', {before: before.tasks.find(task => task.id === draft?.id)?.status, reopened: reopenedTask?.status}),
+    check('重开后仍是空会话并可继续对话', 25, true,
+      reopened.messages.length === 0 && after.messages.some(message => message.role === 'user' && message.text === '你好') && reply.length > 0,
+      '重开不会恢复旧消息，新发言可以继续得到助手回复', {messages: reopened.messages.length, reply})
+  ]
+}
+
 async function capabilities(h:Fixture) {
   const before = h.state()
   const text = h.reply(await h.say('你好，你能帮我做些什么？'))
@@ -959,6 +994,7 @@ const scenarios:Scenario[] = [
   {id:'tools-reminder',title:'到期提醒生成并去重',category:'tools',description:'按固定时钟调度一条已到期的任务提醒，核对站内通知、单次发送和完成状态。',run:reminderDispatchCase},
   {id:'tools-trace-turn-merge',title:'同一 turn 的步骤合并为一个根',category:'tools',description:'用户轮次根内执行步骤，再模拟遗留步骤根，核对读取接口只返回一个根且全部步骤归并到用户轮次。',run:traceTurnMergeCase},
   {id:'tools-free-slot',title:'空闲时段推荐避开已有会议',category:'tools',description:'固定上午已占用的会议，查询下午 30 分钟空闲时间，核对候选时段、数量和说明。',run:freeSlotCase},
+  {id:'tools-clear-chat',title:'清空会话保留任务和待审批草稿',category:'tools',description:'生成待审批草稿后清空会话，核对消息与卡片消失、任务保留且回到草稿，以及重开后可以继续对话。',run:clearConversationCase},
   {id:'tools-fn-dictation',title:'Fn 按住看转写、松开校对',category:'tools',description:'以连续的受控转写核对 Fn 实时显示、松键校对及手动和自动提交；本案不使用物理键盘或云端 ASR。',run:fnDictation},
   {id:'tools-draft-presentation',title:'短通知、固定版本和只读重听',category:'tools',description:'跨日读取改收件人前后的草稿，检查链接和朗读来源、旧名称定位及只读约束。本案不生成音频。',run:draftPresentation},
   {id:'tools-delivery',title:'从资料检索走到邮箱回执',category:'tools',description:'列出并读取资料、保存草稿、生成预览和确认发件，重复点击验证回执唯一。',run:toolDelivery},

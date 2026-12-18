@@ -57,7 +57,12 @@ try{
 
   await page.locator('[data-panel="trace"]').click()
   const dialog=page.getByRole('dialog',{name:'执行记录',exact:true})
-  await dialog.getByText('追踪目录',{exact:true}).waitFor()
+  await dialog.getByText('用户消息',{exact:true}).waitFor()
+  await dialog.getByText('调用树',{exact:true}).waitFor()
+  assert.equal(await dialog.locator('.trace-panel').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').filter(Boolean).length),3,'执行记录应显示为三栏')
+  assert.ok(await dialog.locator('.trace-turns .trace-root').count()>0,'第一栏应列出用户消息')
+  assert.ok(await dialog.locator('.trace-tree .trace-node').count()>0,'第二栏应显示调用树')
+  assert.ok(await dialog.locator('.trace-request .trace-right').count()>0,'第三栏应显示请求详情')
   const root= dialog.locator('.trace-root').filter({hasText:'用户轮次'}).first()
   await root.waitFor()
   if(await root.getAttribute('aria-pressed')!=='true') await root.click()
@@ -71,10 +76,10 @@ try{
   assert.equal(await rootNode.locator(':scope > .trace-node[data-kind="step"]').count(),0,'step must be grouped inside ReAct Loop')
   await loopLabel.click()
   await dialog.locator('.trace-detail-title').filter({hasText:'ReAct Loop'}).waitFor()
-  assert.match(await dialog.locator('.trace-right').innerText(), /输入[\s\S]+任务步骤/)
+  assert.match(await dialog.locator('.trace-right').innerText(), /请求消息体[\s\S]+任务步骤/)
   await stepLabel.click()
   await dialog.locator('.trace-detail-title').filter({hasText:'任务步骤'}).waitFor()
-  assert.match(await dialog.locator('.trace-right').innerText(), /输入[\s\S]+输出/)
+  assert.match(await dialog.locator('.trace-right').innerText(), /请求消息体[\s\S]+响应/)
   assert.equal(await dialog.locator('.trace-root').filter({hasText:'任务步骤'}).count(),0,'step must not be a root')
 
   const before=await dialog.locator('.trace-node').count()
@@ -89,7 +94,7 @@ try{
   assert.match(eventText,/用户轮次|已提交|任务步骤|工具|task\./)
   await dialog.getByRole('button',{name:'关闭窗口',exact:true}).click()
   assert.deepEqual(errors,[])
-  console.log('浏览器通过：执行记录调用树、根因展开折叠、节点详情、用户轮次-任务步骤-工具嵌套；事件记录保留。')
+  console.log('浏览器通过：执行记录三栏（用户消息/调用树/请求消息体）、根因展开折叠、节点详情、用户轮次-任务步骤-工具嵌套；事件记录保留。')
 }finally{
   try{await browser?.close()}finally{
     try{await app.stop()}finally{await rm(folder,{recursive:true,force:true})}

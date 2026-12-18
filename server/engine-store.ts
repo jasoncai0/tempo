@@ -16,6 +16,8 @@ export function openStore(db: DatabaseSync, now: () => number, emit: () => void)
   const lookup = db.prepare('SELECT data FROM viki_records WHERE kind=? AND id=?')
   const list = db.prepare('SELECT data FROM viki_records WHERE kind=? ORDER BY rowid')
   const put = db.prepare('INSERT INTO viki_records(kind,id,data) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data')
+  const removeOne = db.prepare('DELETE FROM viki_records WHERE kind=? AND id=?')
+  const removeKind = db.prepare('DELETE FROM viki_records WHERE kind=?')
   const append = db.prepare('INSERT INTO viki_events(data) VALUES(?)')
   const recent = db.prepare('SELECT * FROM (SELECT sequence,data FROM viki_events ORDER BY sequence DESC LIMIT 350) ORDER BY sequence')
   const seq = db.prepare('SELECT COALESCE(MAX(sequence),0) AS n FROM viki_events')
@@ -28,6 +30,8 @@ export function openStore(db: DatabaseSync, now: () => number, emit: () => void)
     },
     all(kind:string):RecordData[] { return list.all(kind).map(r=>JSON.parse(r.data as string)) },
     save(kind:string, value:RecordData) { put.run(kind,value.id,JSON.stringify(value)); return value },
+    remove(kind:string,id:string) { removeOne.run(kind,id) },
+    clear(kind:string) { removeKind.run(kind) },
     event(type:string,text:string,details:object={}) {
       const data = {type,text,createdAt:stamp(),sessionId:'global',...details}
       return Number(append.run(JSON.stringify(data)).lastInsertRowid)

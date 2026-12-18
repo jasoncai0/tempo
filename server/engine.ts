@@ -1469,6 +1469,16 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
         event('input.guard',input.active?'发言处理中，发送暂缓。':'发言门禁已释放。',{connectionId:key})
         return
       }
+      if(type==='clearConversation') {
+        if(input.blocked||guards.size||all('message').some((m:any)=>m.delivery==='pending'))throw problem('请先完成或丢弃当前发言，再清空会话。')
+        for(const q of pendingQuestions())save('question',{...q,status:'cleared'})
+        for(const t of tasks())invalidate(t,'session_cleared')
+        store.clear('message')
+        store.remove('summary','global')
+        setMeta({focusTaskId:null,ambiguousIds:[],watermark:0,lastInputId:null,focusSequence:0})
+        event('session.cleared','已清空当前会话；任务、邮件、历史草稿和日历保留。')
+        return
+      }
       if(type==='clearSimulatedFailure') {
         if(meta().nextFault==='reject') {
           setMeta({nextFault:null})

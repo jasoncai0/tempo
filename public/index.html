@@ -35,7 +35,10 @@
       <div class="voice-column">
         <section class="panel chat-panel" aria-labelledby="chat-title">
           <div class="panel-title"><span class="section-icon"><span data-icon="chat"></span></span><h2 id="chat-title">全局对话</h2>
-            <button id="play-toggle" class="quiet-button trailing" aria-pressed="true"><span data-icon="volume"></span><span>自动播报已开启</span></button>
+            <div class="panel-actions trailing">
+              <button id="clear-chat" class="quiet-button" type="button">清空会话</button>
+              <button id="play-toggle" class="quiet-button" aria-pressed="true"><span data-icon="volume"></span><span>自动播报已开启</span></button>
+            </div>
           </div>
           <div class="speech-settings"><label for="voice-role">AI 合成音色</label><select id="voice-role">
             <option value="coral">温暖</option><option value="alloy">清晰</option><option value="onyx">沉稳</option>

@@ -1071,6 +1071,19 @@ $('voice-connect').onclick=()=>{
   else void startCapture()
 }
 $('discard-input').onclick=discardInput
+$('clear-chat').onclick=async()=>{
+  if(!window.confirm('清空当前会话？未发送的输入也会清除；任务、邮件、历史草稿、日历和记忆会保留。'))return
+  if(!await act('clearConversation'))return
+  questionDrafts.clear()
+  hiddenQuestions.clear()
+  resetTypedRetry()
+  chooseDocument({})
+  if(draftView.isOpen)draftView.close()
+  discardInput()
+  notice('已清空当前会话。任务、邮件、历史草稿、日历和记忆已保留。')
+  renderGuard()
+  input.focus()
+}
 $('stop-speaking').onclick=stopSpeech
 function renderSpeechToggle() {
   const toggle=$('play-toggle')
@@ -1215,7 +1228,7 @@ function traceRootButton(item) {
   return node
 }
 function traceDetailPane(span) {
-  if (!span) return emptyView('选择一个节点','点击左侧调用树中的节点查看输入、输出和错误。')
+  if (!span) return emptyView('选择一个节点','点击左侧调用树中的节点查看请求消息体、响应和错误。')
   const meta=[
     ['类型',span.kind],
     ['状态',traceStatusLabel(span.status)],
@@ -1234,9 +1247,9 @@ function traceDetailPane(span) {
     element('dl','trace-meta',...meta.flatMap(([key,value])=>[
       element('dt','',key),element('dd','',value)
     ])),
-    field('输入',span.input),
+    field('请求消息体',span.input),
     span.error ? element('section','trace-field',element('h4','','错误'),element('pre','trace-json trace-error-text',span.error)) : null,
-    field('输出',span.output),
+    field('响应',span.output),
     field('元数据',span.metadata)
   )
 }
@@ -1328,29 +1341,33 @@ function tracePanelView() {
     ...(events.length ? events.map(traceRow) : [element('div','trace-message','暂无事件记录。')]))
   if(!traceList.loaded) return element('div','trace-panel',element('div','trace-message','正在读取执行记录…'))
   if(!traceList.items.length) return element('div','trace-panel',
-    element('section','trace-left',error,emptyView('暂无调用记录','提交发言或运行助手后，会在这里按调用树显示模型、工具和语音链路。')),
-    element('section','trace-right',eventSection))
+    element('section','trace-turns',error,element('h3','trace-heading','用户消息'),
+      emptyView('暂无调用记录','提交发言或运行助手后，会在这里按用户消息列出调用。')),
+    element('section','trace-tree',element('h3','trace-heading','调用树'),
+      emptyView('暂无调用树','提交发言或连接语音后，模型、工具和语音链路会显示在这里。')),
+    element('section','trace-request',element('div','trace-right',eventSection)))
   const rootList=element('div','trace-root-list',...traceList.items.map(traceRootButton))
-  const left=element('section','trace-left',
-    error,
-    element('h3','trace-heading','追踪目录'),rootList,
-    element('h3','trace-heading','调用树'))
-  const right=element('section','trace-right')
+  const turns=element('section','trace-turns',error,
+    element('h3','trace-heading','用户消息'),rootList)
+  const tree=element('section','trace-tree',element('h3','trace-heading','调用树'))
+  const request=element('section','trace-request')
+  const right=element('div','trace-right')
+  request.append(right)
   const detail=traceList.detail
   if(detail){
     const root=detail.spans.find(span=>!span.parentId) || detail.spans[0]
     const loop=traceTurnLoop(detail)
     const childrenByParent=traceChildrenByParent(detail,root,loop)
-    if(root) left.append(traceTreeNode(root,childrenByParent,0))
+    if(root) tree.append(traceTreeNode(root,childrenByParent,0))
     const selected=detail.spans.find(span=>span.id===traceSelectedSpan)
       || (loop && loop.id===traceSelectedSpan ? loop : null)
       || loop || detail.trace
     right.append(traceDetailPane(selected),eventSection)
-    return element('div','trace-panel',left,right)
+    return element('div','trace-panel',turns,tree,request)
   }
-  left.append(element('div','trace-message','正在读取调用树…'))
+  tree.append(element('div','trace-message','正在读取调用树…'))
   right.append(element('div','trace-message','正在读取节点详情…'),eventSection)
-  return element('div','trace-panel',left,right)
+  return element('div','trace-panel',turns,tree,request)
 }
 function rerenderTracePanel() {
   rendered.delete('panel')
