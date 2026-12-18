@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {randomUUID} from 'node:crypto'
 import {createEngine} from '../server/engine.ts'
-import {calendarPlanFromRoute} from '../server/calendar.ts'
+import {calendarPlanFromRoute, calendarQuestion, eventTimes} from '../server/calendar.ts'
 
 function setup(t:TestContext){
   const db=new DatabaseSync(':memory:'),now=()=>Date.parse('2026-12-10T17:00:00Z') // Friday in Shanghai
@@ -118,6 +118,36 @@ test('model calendar fields override the local parser title and preserve descrip
   assert.equal(plan?.start?.minute,22*60)
   assert.equal(plan?.end?.minute,22*60+30)
   assert.equal(plan?.date,'2026-12-18')
+})
+
+test('midnight ends resolve to the next day instead of asking for another end time',()=>{
+  const now=Date.parse('2026-12-18T23:00:00+08:00')
+  const model=calendarPlanFromRoute({calendar:{
+    action:'add',title:'会议',description:'如何使用agent',
+    date:'2026-12-18',start:'23:30',end:'00:00'
+  }},'帮我安排一个晚上，今天晚上11:30到12点的会议。会议内容《如何使用agent》',now)
+  assert.ok(model)
+  assert.equal(calendarQuestion(model,now),undefined)
+  assert.deepEqual(eventTimes(model),{
+    startAt:'2026-12-18T15:30:00.000Z',
+    endAt:'2026-12-18T16:00:00.000Z',
+    timeZone:'Asia/Shanghai',
+    defaultDuration:false
+  })
+
+  const midnightShorthand=calendarPlanFromRoute({calendar:{
+    action:'add',title:'会议',description:'如何使用agent',
+    date:'2026-12-18',start:'23:30',end:'12:00'
+  }},'帮我安排一个晚上，今天晚上11:30到12点的会议。会议内容《如何使用agent》',now)
+  assert.ok(midnightShorthand)
+  assert.equal(calendarQuestion(midnightShorthand,now),undefined)
+  assert.equal(eventTimes(midnightShorthand).endAt,'2026-12-18T16:00:00.000Z')
+
+  const fallback=calendarPlanFromRoute({},'帮我安排一个晚上，今天晚上11:30到12点的会议。会议内容《如何使用agent》',now)
+  assert.ok(fallback)
+  assert.equal(fallback.end?.ambiguous,true)
+  assert.equal(calendarQuestion(fallback,now),undefined)
+  assert.equal(eventTimes(fallback).endAt,'2026-12-18T16:00:00.000Z')
 })
 
 test('a newer calendar request supersedes stale calendar questions and a specific conflict answer is accepted beside a parallel task',async t=>{

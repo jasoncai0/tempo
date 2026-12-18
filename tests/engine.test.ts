@@ -791,6 +791,33 @@ test('intent agent submits model-extracted calendar title and content', async t 
   assert.match(state.messages.at(-1).text, /测试提醒功能/)
 })
 
+test('intent agent accepts an explicit midnight end without asking for an end time', async t => {
+  const llm: any = {
+    capability: 'llm', id: 'fake', model: 'fake-model', available: true,
+    async chat() {
+      return {content: '', model: 'fake-model', toolCalls: [
+        {id: 'call-midnight', function: {name: 'submit_intent', arguments: JSON.stringify({
+          intent: 'calendar',
+          calendar: {
+            action: 'add', title: '会议', description: '如何使用agent',
+            date: '2026-12-18', start: '23:30', end: '00:00'
+          }
+        })}}
+      ]}
+    }
+  }
+  const h = setup(t, {
+    llm,
+    now: () => Date.parse('2026-12-18T23:00:00+08:00'),
+    decide: async () => { throw new Error('日程路由不应落入旧的 decide 路径') }
+  })
+  await h.say('帮我安排一个晚上，今天晚上11:30到12点的会议。会议内容《如何使用agent》')
+  const state = await h.until(s => s.calendarEvents.some((event: any) => event.title === '会议'))
+  assert.equal(state.questions.length, 0)
+  assert.equal(state.calendarEvents.at(-1).startAt, '2026-12-18T15:30:00.000Z')
+  assert.equal(state.calendarEvents.at(-1).endAt, '2026-12-18T16:00:00.000Z')
+})
+
 test('intent agent retries when a calendar intent omits calendar fields', async t => {
   let calls = 0
   const llm: any = {

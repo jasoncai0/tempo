@@ -176,10 +176,16 @@ export function calendarPlanFromRoute(route:any,raw:string,now:number):CalendarP
 }
 function endMinute(plan:CalendarPlan){
   if(!plan.end)return (plan.start?.minute||0)+(plan.duration??30)
+  const start=plan.start?.minute||0
   const m=plan.end.minute
-  if(m<0||!plan.end.ambiguous)return m
-  const pm=(plan.start?.minute||0)>=720
-  return m===720?720:m%720+(pm?720:0)
+  if(m<0)return m
+  // Midnight at the end of an afternoon/evening slot belongs to the next
+  // day, not earlier the same day. After such a start, "12:00" is midnight.
+  if(m===0&&start>0)return 1440
+  if(m===720)return start<720?720:1440
+  if(!plan.end.ambiguous)return m
+  const pm=start>=720
+  return m%720+(pm?720:0)
 }
 export function calendarQuestion(plan:CalendarPlan,now:number){
   let field:Field,prompt:string,labels:string[]
