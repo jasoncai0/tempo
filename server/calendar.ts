@@ -10,8 +10,9 @@ const durations=new RegExp('(?:(?:持续|时长|用时|历时|共|开)\\s*(?:是
 
 type Clock={minute:number;ambiguous:boolean}
 type Field='date'|'time'|'period'|'end'|'title'|'zone'
-export type CalendarPlan={action:'add'|'query';title?:string;description?:string;date?:string;start?:Clock;end?:Clock;duration?:number;period?:string;startChoices?:string[];foreignZone?:boolean}
+export type CalendarPlan={action:'add'|'query'|'recommend';title?:string;description?:string;date?:string;start?:Clock;end?:Clock;duration?:number;period?:string;startChoices?:string[];foreignZone?:boolean}
 export type CalendarGuardEvent={id?:string;title:string;description?:string;startAt:string;endAt:string}
+export type CalendarFreeSlot={startAt:string;endAt:string}
 export type CalendarGuardResult=
   |{status:'ok';startAt:string;endAt:string}
   |{status:'invalid';reason:string}
@@ -148,7 +149,7 @@ export function calendarPlanFromRoute(route:any,raw:string,now:number):CalendarP
   const value=route?.calendar
   if(!value||typeof value!=='object'||Array.isArray(value))return calendarRequest(raw,now)
   const fallback=calendarRequest(raw,now)
-  const action=value.action==='query'?'query':value.action==='add'?'add':fallback?.action??'add'
+  const action=value.action==='query'?'query':value.action==='recommend'?'recommend':value.action==='add'?'add':fallback?.action??'add'
   const plan:CalendarPlan={...(fallback||{}),action}
   const title=typeof value.title==='string'?trimTitle(value.title.trim().slice(0,160)):''
   if(title)plan.title=title;else delete plan.title

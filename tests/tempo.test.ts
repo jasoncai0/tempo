@@ -338,3 +338,25 @@ test('Tempo features live in the existing workspace page', async t => {
   assert.ok(Array.isArray((await state.json()).providers))
   assert.ok(Array.isArray((await (await fetch(base + '/api/tempo/state')).json()).reminders))
 })
+
+test('free-slot queries can expand consecutive candidate starts around busy time', async t => {
+  const db = new DatabaseSync(':memory:', {allowExtension: true})
+  const store = openTempoStore(db, {now: () => START, vectorDimension: 8})
+  t.after(() => db.close())
+  store.calendar.create({
+    title: '已有会议',
+    startAt: '2026-12-19T06:00:00.000Z',
+    endAt: '2026-12-19T07:00:00.000Z'
+  })
+  const slots = store.calendar.freeSlots(
+    Date.parse('2026-12-19T13:00:00+08:00'),
+    Date.parse('2026-12-19T18:00:00+08:00'),
+    60, 0, 24, true
+  )
+  assert.deepEqual(slots.map(slot => [slot.startAt, slot.endAt]), [
+    ['2026-12-19T05:00:00.000Z', '2026-12-19T06:00:00.000Z'],
+    ['2026-12-19T07:00:00.000Z', '2026-12-19T08:00:00.000Z'],
+    ['2026-12-19T08:00:00.000Z', '2026-12-19T09:00:00.000Z'],
+    ['2026-12-19T09:00:00.000Z', '2026-12-19T10:00:00.000Z']
+  ])
+})

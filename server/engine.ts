@@ -11,13 +11,13 @@ import {departurePlan, departureReply} from './departure-time.ts'
 import {deliveryInquiry, deliveryReport, refusalExplanation, claimsDeliveryFailure} from './delivery-status.ts'
 import {draftContent, explicitAddition, explicitBodyReplacement, isContentAnswer, isTransferAction} from './draft-content.ts'
 import {openDraftDocuments,draftPresentation,readDraftRequest,draftDescription,matchDraftChoices} from './draft-presentation.ts'
-import {calendarRequest,calendarPlanFromRoute,calendarQuestion,calendarAnswer,eventTimes,calendarTimeRange,calendarGuard,type CalendarPlan,type CalendarGuardEvent} from './calendar.ts'
+import {calendarRequest,calendarPlanFromRoute,calendarQuestion,calendarAnswer,eventTimes,calendarTimeRange,calendarGuard,type CalendarPlan,type CalendarGuardEvent,type CalendarFreeSlot} from './calendar.ts'
 import {createTracer,openTraceStore,type Tracer} from './trace.ts'
 import type {LlmProvider} from './tempo-providers.ts'
 import {runIntentAgent} from './intent-agent.ts'
 
 type Decision = (request:{kind:string;instructions:string;input:any})=>Promise<any>
-type Options = {db:DatabaseSync;decide?:Decision;emit?:()=>void;delayMs?:number;now?:()=>number;contextBudget?:number;approvalTtlMs?:number;trace?:Tracer;llm?:LlmProvider;calendarEvents?:(startAt:string,endAt:string)=>CalendarGuardEvent[]}
+type Options = {db:DatabaseSync;decide?:Decision;emit?:()=>void;delayMs?:number;now?:()=>number;contextBudget?:number;approvalTtlMs?:number;trace?:Tracer;llm?:LlmProvider;calendarEvents?:(startAt:string,endAt:string)=>CalendarGuardEvent[];freeSlots?:(startMs:number,endMs:number,durationMinutes:number,workStart:number,workEnd:number,expand?:boolean)=>CalendarFreeSlot[]}
 function problem(message:string,status=409) {
   return Object.assign(new Error(message),{status,statusCode:status})
 }
@@ -31,7 +31,7 @@ const sending=(s:string)=>s==='submitting'||s==='verifying'
 const day=(d:Date)=>d.toLocaleDateString('sv-SE')
 const statuses:Record<string,string>={queued:'排队中',working:'正在整理资料',draft:'草稿就绪',awaiting_approval:'等待确认发送',awaiting_clarification:'等待澄清',submitting:'正在向模拟邮箱提交',verifying:'正在核实模拟邮箱的回执',sent:'已在模拟邮箱取得发送回执',failed:'发送或整理失败',cancelled:'已取消'}
 
-export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,contextBudget=4800,approvalTtlMs=300000,trace,llm,calendarEvents}:Options) {
+export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,contextBudget=4800,approvalTtlMs=300000,trace,llm,calendarEvents,freeSlots}:Options) {
   trace ||= createTracer(openTraceStore(db,{now}))
   let sendContextId=uid('send-context'),deliveryGate=()=>true,inputGeneration=0
   const pageSendContexts=new Map<string,string>()
@@ -245,11 +245,20 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
       return say('已经有相同日程：《'+guard.event.title+'》'+calendarTimeRange(guard)+'（上海时间）。没有重复添加。',{turnId})
     }
     if(guard.status==='conflict'){
+      if(plan.action==='recommend'){
+        event('calendar.recommended-unavailable','推荐的空闲时段刚刚被占用，等待重新查询。',{turnId,sourceTurnId,startAt:guard.startAt,endAt:guard.endAt})
+        return say('这个空闲时段刚刚被占用了，没有添加日程。请再告诉我一次，我重新查询空闲时间。',{turnId})
+      }
       const conflicts=guard.conflicts.slice(0,3)
       const listing=conflicts.map(row=>calendarTimeRange(row)+'《'+row.title+'》'+(row.description?'（'+row.description+'）':'')).join('；')
       const text='这个时间与已有日程冲突：'+listing+'。仍然要添加吗？'
       event('calendar.conflict','检测到日程冲突，等待用户确认。',{turnId,sourceTurnId,startAt:guard.startAt,endAt:guard.endAt,conflicts:conflicts.map(row=>({id:row.id,title:row.title,startAt:row.startAt,endAt:row.endAt}))})
       return question('calendar',text,[{id:'calendar-keep',label:'仍然添加',value:'keep'},{id:'calendar-cancel',label:'取消',value:'cancel'}],{plan,field:'conflict',turnId,sourceTurnId})
+    }
+    if(plan.action==='recommend'){
+      const text='建议安排在 '+calendarTimeRange(guard)+'（上海时间）。《'+plan.title+'》'+(plan.description?'，内容：'+plan.description:'')+'。这个时段当前空闲，确认安排吗？'
+      event('calendar.recommended','已推荐空闲时段，等待用户确认。',{turnId,sourceTurnId,title:plan.title,startAt:guard.startAt,endAt:guard.endAt})
+      return question('calendar',text,[{id:'calendar-confirm',label:'确认安排',value:'confirm'},{id:'calendar-cancel',label:'取消',value:'cancel'}],{plan,field:'recommend',turnId,sourceTurnId})
     }
     const operationId='calendar-'+sourceTurnId
     const stored=save('calendarEvent',{id:operationId,operationId,title:plan.title,description:plan.description||'',startAt:guard.startAt,endAt:guard.endAt,timeZone:times.timeZone,defaultDuration:times.defaultDuration,turnId,sourceTurnId,createdAt:stamp()})
@@ -267,6 +276,18 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
         return calendar(plan,turnId,sourceTurnId,{allowConflict:true})
       }
       if(/^(?:不要添加|不添加|不加入|不加|取消|算了|不要|放弃|cancel)(?:$|[\s，,。！!；;：:])/i.test(decision)){
+        rememberChoice(q,choice||{id:'custom',label:raw},raw,turnId,!choice)
+        return say('已取消，这个日程没有加入日历。',{turnId})
+      }
+      return say(q.text,{turnId,questionId:q.id})
+    }
+    if(field==='recommend'){
+      const decision=String(choice?.value||choice?.label||raw).trim()
+      if(/^(?:确认安排|确认|添加|加上|安排|confirm)(?:$|[\s，,。！!；;：:])/i.test(decision)){
+        rememberChoice(q,choice||{id:'custom',label:raw},raw,turnId,!choice)
+        return calendar({...plan,action:'add'},turnId,sourceTurnId)
+      }
+      if(/^(?:取消|算了|不要|不添加|放弃|cancel)(?:$|[\s，,。！!；;：:])/i.test(decision)){
         rememberChoice(q,choice||{id:'custom',label:raw},raw,turnId,!choice)
         return say('已取消，这个日程没有加入日历。',{turnId})
       }
@@ -970,7 +991,7 @@ export function createEngine({db,decide,emit=()=>{},delayMs=2400,now=Date.now,co
     // live task/calendar/memory state through tools, then commits one route.
     if(llm?.available) {
       try {
-        const proposed=await runIntentAgent({llm, now:now(), trace, context:{
+        const proposed=await runIntentAgent({llm, now:now(), trace, freeSlots, context:{
           text:raw, questionId, uncertainties:message.uncertainties, focusTaskId:meta().focusTaskId, ambiguousIds:meta().ambiguousIds,
           tasks:tasks().map(t=>({id:t.id,recipient:t.recipient,subject:t.subject,status:t.status,revision:t.revision})),
           history:all('history').map(t=>({id:t.id,recipient:t.recipient,subject:t.subject,createdAt:t.createdAt})),

@@ -380,7 +380,7 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
       normalizeTitle(event.title) === clean && Date.parse(event.startAt) === Date.parse(startAt) && Date.parse(event.endAt) === Date.parse(endAt))
   }
 
-  function freeSlots(startMs: number, endMs: number, durationMinutes: number, workStart: number, workEnd: number) {
+  function freeSlots(startMs: number, endMs: number, durationMinutes: number, workStart: number, workEnd: number, expand = false) {
     if (endMs <= startMs) fail('可用时段查询的结束时间必须晚于开始时间')
     if (endMs - startMs > 31 * 86400000) fail('可用时段查询不能超过 31 天')
     const duration = durationMinutes * 60000
@@ -396,19 +396,25 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
       const dayEnd = Math.min(day + workEnd * 3600000, endMs)
       if (dayEnd > dayStart) {
         let cursor = dayStart
+        const pushGap = (from: number, to: number) => {
+          if (to - from < duration) return
+          if (expand) {
+            for (let start = from; start + duration <= to && slots.length < 20; start += duration) {
+              slots.push({startAt: new Date(start).toISOString(), endAt: new Date(start + duration).toISOString()})
+            }
+          } else {
+            slots.push({startAt: new Date(from).toISOString(), endAt: new Date(from + duration).toISOString()})
+          }
+        }
         for (const event of events) {
           const eventStart = Date.parse(event.start_at)
           const eventEnd = Date.parse(event.end_at)
           if (eventEnd <= dayStart || eventStart >= dayEnd) continue
-          if (eventStart > cursor && eventStart - cursor >= duration) {
-            slots.push({startAt: new Date(cursor).toISOString(), endAt: new Date(cursor + duration).toISOString()})
-          }
+          if (eventStart > cursor) pushGap(cursor, eventStart)
           cursor = Math.max(cursor, eventEnd)
           if (cursor >= dayEnd) break
         }
-        if (dayEnd - cursor >= duration) {
-          slots.push({startAt: new Date(cursor).toISOString(), endAt: new Date(cursor + duration).toISOString()})
-        }
+        if (dayEnd > cursor) pushGap(cursor, dayEnd)
       }
       day += 86400000
     }

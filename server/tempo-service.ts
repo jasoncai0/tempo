@@ -424,7 +424,7 @@ export function createTempoService(options: {
         if (!Number.isFinite(from) || !Number.isFinite(to)) searchFail('from 或 to 不是有效时间')
         const duration = Number(args.durationMinutes) || 30
         if (!Number.isFinite(duration) || duration < 15 || duration > 720) searchFail('durationMinutes 必须在 15 到 720 之间')
-        return {ok: true, result: store.calendar.freeSlots(from, to, duration, Number(args.workdayStart) || 9, Number(args.workdayEnd) || 18)}
+        return {ok: true, result: store.calendar.freeSlots(from, to, duration, Number(args.workdayStart) || 9, Number(args.workdayEnd) || 18, true)}
       }
       if (name === 'create_reminder') return {ok: true, result: store.reminders.create(args.taskId, args)}
       if (name === 'suggest') return {ok: true, result: await suggest(args.query || '', {limit: args.limit, durationMinutes: args.durationMinutes})}

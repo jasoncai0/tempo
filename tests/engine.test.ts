@@ -903,3 +903,52 @@ test('semantic intent loop runs before the legacy focus and read rules', async t
   assert.equal(calls, 1)
   assert.match(state.messages.at(-1)!.text, /不是切换任务/)
 })
+
+test('intent agent finds a free slot and recommends it before the user confirms', async t => {
+  let calls=0
+  const slotsCalls:any[]=[]
+  const llm:any={
+    capability:'llm', id:'fake', model:'fake-model', available:true,
+    async chat(){
+      calls++
+      if(calls===1)return {content:'',model:'fake-model',toolCalls:[
+        {id:'call-slots',function:{name:'find_free_slots',arguments:JSON.stringify({date:'2026-12-19',period:'afternoon',durationMinutes:60})}},
+      ]}
+      return {content:'',model:'fake-model',toolCalls:[
+        {id:'call-recommend',function:{name:'submit_intent',arguments:JSON.stringify({
+          intent:'calendar',
+          calendar:{action:'recommend',title:'会议',description:'讨论设计方案',date:'2026-12-19',start:'14:00',end:'15:00'},
+        })}}
+      ]}
+    },
+  }
+  const h=setup(t,{
+    llm,
+    now:()=>Date.parse('2026-12-18T21:00:00+08:00'),
+    freeSlots:(startMs:number,endMs:number,durationMinutes:number,workStart:number,workEnd:number,expand?:boolean)=>{
+      slotsCalls.push({startMs,endMs,durationMinutes,workStart,workEnd,expand})
+      return [{startAt:'2026-12-19T06:00:00.000Z',endAt:'2026-12-19T07:00:00.000Z'}]
+    },
+    decide:async()=>{throw new Error('日程路由不应落入旧的 decide 路径')},
+  })
+  await h.say('帮我在明天下午空闲的时间安排一个会议，用来讨论设计方案。')
+  const pending=await h.until(state=>state.questions.some((question:any)=>question.kind==='calendar'))
+  assert.equal(pending.calendarEvents.length,0)
+  assert.equal(calls,2)
+  assert.deepEqual(slotsCalls,[{
+    startMs:Date.parse('2026-12-19T13:00:00+08:00'),
+    endMs:Date.parse('2026-12-19T18:00:00+08:00'),
+    durationMinutes:60,workStart:0,workEnd:24,expand:true,
+  }])
+  const q=pending.questions.find((question:any)=>question.kind==='calendar')
+  assert.match(q.text,/2026-12-19 14:00–15:00/)
+  assert.match(q.text,/讨论设计方案/)
+  assert.ok(q.choices.some((choice:any)=>choice.id==='calendar-confirm'&&choice.label==='确认安排'))
+  await h.action('choose',{questionId:q.id,choiceId:'calendar-confirm'})
+  const done=await h.until(state=>state.calendarEvents.length===1)
+  assert.equal(done.calendarEvents[0].title,'会议')
+  assert.equal(done.calendarEvents[0].description,'讨论设计方案')
+  assert.equal(done.calendarEvents[0].startAt,'2026-12-19T06:00:00.000Z')
+  assert.equal(done.calendarEvents[0].endAt,'2026-12-19T07:00:00.000Z')
+  assert.equal(done.questions.filter((question:any)=>question.id===q.id).length,0)
+})
