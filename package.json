@@ -11,7 +11,8 @@
     "test": "node --test tests/*.test.*",
     "test:tempo": "node --test tests/tempo.test.ts tests/tempo-providers.test.ts tests/tempo-integration.test.ts",
     "test:browser:tempo": "node tests/browser-tempo.e2e.mjs",
-    "test:browser:trace": "node tests/browser-trace.e2e.mjs"
+    "test:browser:trace": "node tests/browser-trace.e2e.mjs",
+    "test:browser:ask": "node tests/browser-ask-position.e2e.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.2",

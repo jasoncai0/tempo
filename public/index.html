@@ -45,7 +45,7 @@
             <button class="suggestion" data-example="看看这周的项目资料，给 Maya 起草一封进展邮件。"><span>给 Maya 起草一封本周进展邮件</span><span data-icon="corner-arrow"></span></button>
             <button class="suggestion" data-example="你能帮我做些什么？"><span>你能帮我做些什么？</span><span data-icon="corner-arrow"></span></button>
           </div>
-          <button id="pending-jump" class="secondary small" hidden></button>
+          <div id="pending-list" class="pending-list"></div>
           <form id="composer" class="composer">
             <div class="composer-tools" id="voice-stage">
               <button type="button" id="voice-connect" aria-keyshortcuts="Fn" class="mic-control" aria-pressed="false"><span data-icon="mic"></span><span id="connect-label">连接语音</span></button>
@@ -63,7 +63,6 @@
       <aside class="task-column" aria-label="任务与历史草稿">
         <section class="panel tasks-panel" aria-labelledby="task-title">
           <div class="panel-title"><span class="section-icon"><span data-icon="layers"></span></span><h2 id="task-title">任务与草稿</h2><span class="section-count trailing" id="tasks-count">0 项</span></div>
-          <div id="pending-list"></div>
           <div id="task-list"></div>
           <div class="task-empty" id="task-empty"><div class="empty-paper" aria-hidden="true"><div class="paper-back"></div><div class="paper-front"><span data-icon="file"></span><i></i><i></i></div><div class="paper-accent"><span data-icon="pen"></span></div></div>
             <h3>还没有任务</h3><p>让时伴起草一封邮件，<br>就能在这里查看进度和草稿。</p>

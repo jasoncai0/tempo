@@ -388,16 +388,7 @@ function renderPending() {
     })
     if (hadDraft!==localDraft()) void syncGuard()
   }
-  const jump=$('pending-jump')
-  jump.hidden=!state.approvals.length && !state.questions.length
-  jump.textContent=state.approvals.length ? '查看发送预览' : '回答澄清问题'
   renderGuard()
-}
-$('pending-jump').onclick=()=>{
-  const card=$('pending-list').firstElementChild
-  card?.scrollIntoView({block:'center'})
-  const firstControl=card?.querySelector('summary,button') || card
-  firstControl?.focus({preventScroll:true})
 }
 function applyState(fresh) {
   if (!fresh || !Array.isArray(fresh.messages) || (fresh.sequence ?? 0)<state.sequence) return
@@ -417,7 +408,7 @@ function applyState(fresh) {
     keepDetails($('task-list'),[...state.tasks].reverse().map(t=>taskRow(t,state.focusTaskId,act,state.sendPermission)))
     $('tasks-count').textContent=state.tasks.length+' 项'
   }
-  $('task-empty').hidden=Boolean(state.tasks.length || state.questions.length || state.approvals.length)
+  $('task-empty').hidden=Boolean(state.tasks.length)
   if(heardCard && !currentCard(heardCard))setHeardCard(null)
   renderPending()
   if (changed('expiry',state.approvals.map(a=>[a.id,a.expiresAt]))) {
