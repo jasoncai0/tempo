@@ -1,11 +1,20 @@
 {
-  "name": "viki-voice-workspace",
+  "name": "tempo",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24.0.0" },
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "start": "node server/main.ts",
-    "test": "node --test tests/*.test.*"
+    "test": "node --test tests/*.test.*",
+    "test:tempo": "node --test tests/tempo.test.ts tests/tempo-providers.test.ts",
+    "test:browser:tempo": "node tests/browser-tempo.e2e.mjs"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "pdfjs-dist": "^4.10.38",
+    "sqlite-vec": "^0.1.6"
   }
 }

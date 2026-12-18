@@ -24,6 +24,7 @@ type HttpOptions = {
   handleVoice:(req:IncomingMessage,res:ServerResponse,path:string)=>Promise<boolean>;
   runtime?:()=>object;
   inbox?:ReturnType<typeof createInbox>;
+  tempo?:{handle:(req:IncomingMessage,res:ServerResponse,path:string,url:URL)=>Promise<boolean>};
   server?:Server;
 };
 const actions=new Set(['focus','choose','requestSend','confirmDraft','approve','confirmPreparedSend','revokeSendPermission','confirmSpoken','reject','dismissApproval','forget','editMemory','simulateFailure','clearSimulatedFailure']);
@@ -58,7 +59,7 @@ export function localRequestURL(req:IncomingMessage) {
   return new URL(req.url||'/',origin);
 }
 
-export function createDemoHttp({engine,handleVoice,fnHotkey=createFnHotkey(report=>{report('browser');return ()=>{}}),runtime=()=>({}),inbox,server=createServer()}:HttpOptions) {
+export function createDemoHttp({engine,handleVoice,fnHotkey=createFnHotkey(report=>{report('browser');return ()=>{}}),runtime=()=>({}),inbox,tempo,server=createServer()}:HttpOptions) {
   const streams=new Map<ServerResponse,string>();
   // A page remains connected during the EventSource reconnect grace period.
   const pages=new Set<string>();
@@ -122,6 +123,7 @@ export function createDemoHttp({engine,handleVoice,fnHotkey=createFnHotkey(repor
       const url=localRequestURL(req);
       const path=url.pathname;
       if(path.startsWith('/api/voice/') && await handleVoice(req,res,path)) return;
+      if(path.startsWith('/api/tempo/') && tempo && await tempo.handle(req,res,path,url)) return;
       if(req.method==='GET' && path==='/api/health') return json(res,200,{ok:true,app:'viki'});
       if(req.method==='GET' && path==='/api/state') return json(res,200,forPage(snapshot(),url.searchParams.get('clientId')||''));
       const versionPath=path.match(/^\/api\/drafts\/([^/]+)\/versions\/([^/]+)$/);
@@ -242,7 +244,7 @@ export function createDemoHttp({engine,handleVoice,fnHotkey=createFnHotkey(repor
         return json(res,200,{state:forPage(snapshot(),input.clientId)});
       }
       if(req.method!=='GET' && req.method!=='HEAD') fail(405,'仅支持读取页面');
-      const name=path==='/'?'index.html':path.slice(1);
+      const name=path==='/'?'index.html':(path==='/tempo'||path==='/tempo/')?'tempo.html':path.slice(1);
       const suffix=name.split('.').at(-1)||'';
       if(!/^[\w-]+\.[\w]+$/.test(name)||!types[suffix]) fail(404,'未找到页面');
       let bytes:Buffer;

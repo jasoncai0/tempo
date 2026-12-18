@@ -10,6 +10,21 @@ import {createDemoHttp} from './http.ts';
 import {createFnHotkey} from './fn-hotkey.ts';
 import {handleVoice} from './voice.ts';
 import {evaluationPort, startEvaluationServer} from './eval-main.ts';
+import {openTempoStore} from './tempo-store.ts';
+import {createProviderRegistry} from './tempo-providers.ts';
+import {createTempoIndexer} from './tempo-indexer.ts';
+import {createTempoService} from './tempo-service.ts';
+import {createTempoHttp} from './tempo-api.ts';
+import {execFile} from 'node:child_process';
+
+function desktopNotifier(){
+  if(process.env.TEMPO_MACOS_NOTIFICATIONS!=='1' || process.platform!=='darwin') return ()=>{};
+  return async (reminder:{message:string}) => {
+    const escape=(value:string)=>value.replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/[\r\n]+/g,' ');
+    const body=escape(reminder.message.slice(0,200));
+    await new Promise<void>(resolve=>execFile('osascript',['-e',`display notification "${body}" with title "时伴提醒"`],()=>resolve()));
+  };
+}
 
 function integer(value:string|undefined, fallback:number, min:number, max:number){
   if(!value)return fallback;
@@ -30,7 +45,7 @@ export async function startDemo({systemHotkey=false}={}){
   try {
     const file = process.env.VIKI_DB || fileURLToPath(new URL('../data/viki.sqlite', import.meta.url));
     if (file !== ':memory:') mkdirSync(dirname(resolve(file)), {recursive:true, mode:0o700});
-    const db = new DatabaseSync(file);
+    const db = new DatabaseSync(file, {allowExtension:true});
     opened = db;
     db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000');
     const decide = createDecisionModel();
@@ -38,17 +53,28 @@ export async function startDemo({systemHotkey=false}={}){
     const delayMs = integer(process.env.VIKI_STEP_MS, 2800, 0, 120000);
     let publish = () => {};
     const engine = createEngine({db, decide, emit:() => publish(), delayMs});
-    const http = createDemoHttp({engine, inbox, handleVoice, server, fnHotkey:systemHotkey?createFnHotkey():undefined, runtime:()=>({...decide.status(),evaluationPort:evaluationPort()})});
+    const providers = createProviderRegistry(process.env);
+    const tempo = openTempoStore(db, {vectorDimension: providers.embedding.dimension});
+    const indexer = createTempoIndexer(tempo, providers.embedding);
+    const tempoService = createTempoService({store:tempo,embedder:providers.embedding,indexer,llm:providers.llm});
+    const scheduler = tempoService.scheduler({
+      notify: desktopNotifier(),
+      intervalMs: integer(process.env.TEMPO_SCHEDULER_MS, 15000, 1000, 3600000)
+    });
+    const tempoHttp = createTempoHttp(tempoService, providers, {scheduler});
+    const http = createDemoHttp({engine, inbox, handleVoice, tempo:tempoHttp, server, fnHotkey:systemHotkey?createFnHotkey():undefined, runtime:()=>({...decide.status(),evaluationPort:evaluationPort(),tempo:true})});
     publish = http.publish;
+    scheduler.start();
     const address = http.server.address();
-    console.log('Viki 已启动：http://127.0.0.1:' + (typeof address === 'object' ? address?.port : port));
+    console.log('Viki / 时伴（Tempo）已启动：http://127.0.0.1:' + (typeof address === 'object' ? address?.port : port) + '/tempo');
     void http.recover().catch(() => console.error('仍有待恢复的发言，请在页面核对任务状态'));
     async function stop() {
+      scheduler.stop();
       await http.close();
       engine.close();
       db.close();
     }
-    return {...http, db, engine, stop};
+    return {...http, db, engine, tempo, tempoService, providers, scheduler, stop};
   } catch(error) {
     opened?.close();
     server.close();
