@@ -15,7 +15,7 @@ Object.assign(process.env,{
   OPENAI_API_KEY:'',
   TEMPO_LLM_PROVIDER:'openai',
   TEMPO_EMBED_PROVIDER:'openai',
-  TEMPO_SCHEDULER_MS:'1000'
+  TEMPO_SCHEDULER_MS:'3600000'
 })
 let app=await startDemo()
 const url=()=>'http://127.0.0.1:'+app.server.address().port
