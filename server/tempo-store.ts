@@ -52,6 +52,25 @@ export type DocumentRecord = {
   updatedAt: string
 }
 export type ReminderWithTask = TaskReminder & {task: Task}
+export type CalendarEventReminder = {
+  id: string
+  eventId: string
+  title: string
+  startAt: string
+  endAt: string
+  remindAt: string
+  status: string
+  message: string
+  attempts: number
+  sentAt: string | null
+  lastError: string | null
+}
+export type CalendarEventInput = {
+  id: string
+  title: string
+  startAt: string
+  endAt: string
+}
 export type Notification = {
   id: string
   reminderId: string | null
@@ -177,6 +196,22 @@ CREATE TABLE IF NOT EXISTS task_reminders (
 );
 CREATE INDEX IF NOT EXISTS task_reminders_due ON task_reminders(status, remind_at);
 CREATE INDEX IF NOT EXISTS task_reminders_task ON task_reminders(task_id);
+CREATE TABLE IF NOT EXISTS calendar_event_reminders (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  start_at TEXT NOT NULL,
+  end_at TEXT NOT NULL,
+  remind_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  message TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  sent_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS calendar_event_reminders_due ON calendar_event_reminders(status, remind_at);
 CREATE TABLE IF NOT EXISTS task_notifications (
   id TEXT PRIMARY KEY,
   reminder_id TEXT,
@@ -537,6 +572,110 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
     })
   }
 
+  const calendarReminderRow = (row: any): CalendarEventReminder => ({
+    id: row.id,
+    eventId: row.event_id,
+    title: row.title,
+    startAt: row.start_at,
+    endAt: row.end_at,
+    remindAt: row.remind_at,
+    status: row.status,
+    message: row.message,
+    attempts: Number(row.attempts),
+    sentAt: row.sent_at ?? null,
+    lastError: row.last_error ?? null
+  })
+
+  function syncCalendarReminders(events: CalendarEventInput[]) {
+    return tx(() => {
+      const current = now()
+      const time = stamp()
+      const known = new Set(
+        (db.prepare('SELECT event_id FROM calendar_event_reminders').all() as any[]).map(row => String(row.event_id))
+      )
+      const insert = db.prepare(`INSERT OR IGNORE INTO calendar_event_reminders
+        (id,event_id,title,start_at,end_at,remind_at,status,message,attempts,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+      const startFormat = new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hour12: false
+      })
+      let created = 0
+      for (const event of events) {
+        if (!event?.id || known.has(event.id)) continue
+        const startMs = Date.parse(event.startAt)
+        const endMs = Date.parse(event.endAt)
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= current) continue
+        const title = String(event.title || '未命名日程').slice(0, 200)
+        const message = startMs <= current
+          ? `《${title}》正在进行，开始于 ${startFormat.format(startMs)}。`
+          : `《${title}》将于 ${startFormat.format(startMs)} 开始。`
+        insert.run(
+          'cal-' + event.id,
+          event.id,
+          title,
+          new Date(startMs).toISOString(),
+          new Date(endMs).toISOString(),
+          new Date(Math.max(current, startMs - 15 * 60000)).toISOString(),
+          'pending',
+          message,
+          0,
+          time,
+          time
+        )
+        known.add(event.id)
+        created++
+      }
+      return {created, total: known.size}
+    })
+  }
+
+  function listCalendarReminders() {
+    return (db.prepare('SELECT * FROM calendar_event_reminders ORDER BY remind_at, id LIMIT 500')
+      .all() as any[]).map(calendarReminderRow)
+  }
+
+  function dueCalendarReminders(at = new Date(now()).toISOString(), limit = 50) {
+    return (db.prepare(`SELECT * FROM calendar_event_reminders
+      WHERE status='pending' AND remind_at <= ? ORDER BY remind_at LIMIT ?`).all(at, limit) as any[])
+      .map(calendarReminderRow)
+  }
+
+  function claimDueCalendarReminders(at = new Date(now()).toISOString(), limit = 50) {
+    return tx(() => {
+      const stale = new Date(now() - 60000).toISOString()
+      db.prepare("UPDATE calendar_event_reminders SET status='pending', updated_at=? WHERE status='sending' AND updated_at < ?")
+        .run(stamp(), stale)
+      const due = dueCalendarReminders(at, limit)
+      for (const item of due) {
+        db.prepare("UPDATE calendar_event_reminders SET status='sending', updated_at=? WHERE id=? AND status='pending'")
+          .run(stamp(), item.id)
+      }
+      return due.filter(item =>
+        db.prepare('SELECT status FROM calendar_event_reminders WHERE id=?').get(item.id)?.status === 'sending'
+      )
+    })
+  }
+
+  function finishCalendarReminder(id: string, {sent, error}: {sent: boolean; error?: string}) {
+    return tx(() => {
+      const row = db.prepare('SELECT * FROM calendar_event_reminders WHERE id=?').get(id) as any
+      if (!row) return
+      const time = stamp()
+      if (sent) {
+        db.prepare("UPDATE calendar_event_reminders SET status='sent', sent_at=?, attempts=attempts+1, last_error=NULL, updated_at=? WHERE id=?")
+          .run(time, time, id)
+        db.prepare('INSERT INTO task_notifications(id,reminder_id,task_id,title,body,created_at) VALUES(?,?,?,?,?,?)')
+          .run('note-' + randomUUID(), id, null, '时伴提醒', row.message, time)
+      } else {
+        const attempts = Number(row.attempts) + 1
+        const status = attempts >= 3 ? 'failed' : 'pending'
+        db.prepare('UPDATE calendar_event_reminders SET status=?, attempts=?, last_error=?, updated_at=? WHERE id=?')
+          .run(status, attempts, (error || '提醒发送失败').slice(0, 500), time, id)
+      }
+    })
+  }
+
   function snoozeReminder(id: string, minutes: number) {
     if (!Number.isFinite(minutes) || minutes < 1 || minutes > 7 * 24 * 60) fail('延后分钟数必须在 1 到 10080 之间')
     const row = db.prepare('SELECT * FROM task_reminders WHERE id=?').get(id) as any
@@ -701,6 +840,10 @@ export function openTempoStore(db: DatabaseSync, options: {now?: () => number; v
       create: createReminder, list: listReminders, due: dueReminders, claim: claimDueReminders,
       finish: finishReminder, snooze: snoozeReminder, cancel: cancelReminder,
       notifications, readNotification
+    },
+    calendarReminders: {
+      sync: syncCalendarReminders, list: listCalendarReminders,
+      due: dueCalendarReminders, claim: claimDueCalendarReminders, finish: finishCalendarReminder
     },
     documents: {
       add: addDocument, list: listDocuments, get: getDocument, content: documentContent,

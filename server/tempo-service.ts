@@ -1,6 +1,6 @@
 import type {TempoIndexer} from './tempo-indexer.ts'
 import type {EmbeddingProvider, LlmMessage, LlmProvider, LlmTool} from './tempo-providers.ts'
-import type {DocumentRecord, Task, TempoStore, TaskReminder} from './tempo-store.ts'
+import type {CalendarEventInput, CalendarEventReminder, DocumentRecord, Task, TempoStore, TaskReminder} from './tempo-store.ts'
 import type {Tracer} from './trace.ts'
 
 type SearchType = 'all' | 'tasks' | 'documents'
@@ -329,8 +329,9 @@ export function createTempoService(options: {
   }
 
   function createReminderScheduler(opts: {
-    notify?: (reminder: TaskReminder & {task: Task}) => Promise<void> | void
+    notify?: (reminder: (TaskReminder & {task: Task}) | CalendarEventReminder) => Promise<void> | void
     intervalMs?: number
+    calendarEvents?: () => CalendarEventInput[]
   } = {}) {
     let timer: NodeJS.Timeout | null = null
     let running = false
@@ -341,10 +342,18 @@ export function createTempoService(options: {
         if (indexer && embedder.available) {
           try { await indexer.processPending({limit: 20}) } catch { /* queue retries */ }
         }
+        const errors: string[] = []
+        if (opts.calendarEvents) {
+          try {
+            store.calendarReminders.sync(opts.calendarEvents())
+          } catch (error: any) {
+            errors.push('日历提醒同步失败：' + (error?.message || '未知错误'))
+          }
+        }
         const claimed = store.reminders.claim(new Date(store.now()).toISOString(), 20)
         let sent = 0
         let failed = 0
-        const errors: string[] = []
+        let due = claimed.length
         for (const reminder of claimed) {
           try {
             await opts.notify?.(reminder)
@@ -357,7 +366,23 @@ export function createTempoService(options: {
             store.reminders.finish(reminder.id, {sent: false, error: message})
           }
         }
-        return {skipped: false, due: claimed.length, sent, failed, errors}
+        const calendarClaimed = opts.calendarEvents
+          ? store.calendarReminders.claim(new Date(store.now()).toISOString(), 20)
+          : []
+        due += calendarClaimed.length
+        for (const reminder of calendarClaimed) {
+          try {
+            await opts.notify?.(reminder)
+            store.calendarReminders.finish(reminder.id, {sent: true})
+            sent++
+          } catch (error: any) {
+            failed++
+            const message = error?.message || '提醒发送失败'
+            errors.push(message)
+            store.calendarReminders.finish(reminder.id, {sent: false, error: message})
+          }
+        }
+        return {skipped: false, due, sent, failed, errors}
       } finally {
         running = false
       }

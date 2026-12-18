@@ -77,7 +77,8 @@ export async function startDemo({systemHotkey=false}={}){
     const tempoService = createTempoService({store:tempo,embedder:tracedProviders.embedding,indexer,llm:tracedProviders.llm,trace:tracer});
     const scheduler = tempoService.scheduler({
       notify: desktopNotifier(),
-      intervalMs: integer(process.env.TEMPO_SCHEDULER_MS, 15000, 1000, 3600000)
+      intervalMs: integer(process.env.TEMPO_SCHEDULER_MS, 15000, 1000, 3600000),
+      calendarEvents: () => engine.snapshot().calendarEvents
     });
     const workspaceDrafts = createWorkspaceDrafts({files: workspaceFiles, db, tempo});
     const workspace = {

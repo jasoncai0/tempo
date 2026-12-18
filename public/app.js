@@ -41,6 +41,7 @@ let historyEngineSource = ''
 let historyTempoSource = ''
 let tempoSearch = null
 let tempoEditing = null
+const shownTempoNotifications = new Set()
 let traceList = {loaded:false,loading:false,items:[],revision:'',error:'',selectedId:null,detail:null}
 let traceSelectedSpan = null
 let traceExpanded = new Set()
@@ -482,6 +483,11 @@ async function refreshTempo(render=true,quiet=false){
     const data=await tempoRequest('/api/tempo/state')
     tempo={...tempo,...data}
     if(!Array.isArray(tempo.reminders))tempo.reminders=[]
+    for(const item of tempo.notifications || []){
+      if(item.readAt || shownTempoNotifications.has(item.id))continue
+      shownTempoNotifications.add(item.id)
+      notice('提醒：'+(item.body || item.title || '你有一条新的提醒'))
+    }
     const historySource=JSON.stringify(tempo.tasks)
     if(historySource!==historyTempoSource){historyTempoSource=historySource;scheduleHistoryRefresh()}
     renderVoiceRoles()
