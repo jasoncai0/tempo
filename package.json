@@ -7,7 +7,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "start": "node server/main.ts",
+    "start": "node --env-file-if-exists=.env server/main.ts",
     "test": "node --test tests/*.test.*",
     "test:tempo": "node --test tests/tempo.test.ts tests/tempo-providers.test.ts tests/tempo-integration.test.ts",
     "test:browser:tempo": "node tests/browser-tempo.e2e.mjs"

@@ -18,7 +18,7 @@ if [[ -z "$runtime" ]]; then
   echo '启动时伴需要 Node.js 24 或更高版本。'
   exit 1
 fi
-"$runtime" server/main.ts &
+"$runtime" --env-file-if-exists=.env server/main.ts &
 child=$!
 trap 'kill "$child" 2>/dev/null || true' EXIT
 for attempt in {1..50}; do
